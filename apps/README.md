@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md)
 
 # Configurer les applications de SRV-PILAT
 
@@ -218,7 +218,7 @@ Les réglages vivent dans le volume `uptime-kuma-data` (base **SQLite**, imposé
 | `sync.py` | Applique `monitors.yaml` via l'API Socket.IO d'Uptime Kuma |
 | `kuma-sync.sh` | Lancé par Terraform, et installé dans la VM sous la commande `kuma-sync` |
 
-1. **Rien à faire au déploiement** : Terraform (`terraform_data.uptime_kuma_sync`) crée le compte administrateur (variables `admin_*`), la notification « Mailpit (SMTP) » (mails vers `dsi@pilat.local`, visibles dans Mailpit) et 24 éléments : 5 groupes et 19 sondes couvrant tous les outils.
+1. **Rien à faire au déploiement** : Terraform (`terraform_data.uptime_kuma_sync`) crée le compte administrateur (variables `admin_*`), la notification « Mailpit (SMTP) » (mails vers `dsi@pilat.local`, visibles dans Mailpit) et 26 éléments : 6 groupes et 20 sondes couvrant tous les outils.
 2. Après une modification de `monitors.yaml` : redéployez, Terraform relance la synchronisation. Pour l'appliquer sans redéployer, éditez `/opt/pilat/apps/uptime-kuma/monitors.yaml` dans la VM et lancez `kuma-sync` (identifiant et mot de passe demandés). Le script est idempotent : il crée ce qui manque, corrige ce qui diffère du fichier et ne touche pas au reste.
 3. Le compte admin n'est créé que si Kuma n'en a aucun. Changer `admin_password` ensuite ne le modifie pas dans Kuma : changez-le d'abord dans l'interface (Paramètres > Sécurité), sinon la synchronisation échoue.
 4. `kuma-sync --prune` supprime en plus les sondes qu'il gère (description commençant par `[kuma-sync]`) et qui ne sont plus dans le fichier. Les sondes créées à la main ne sont jamais supprimées.
@@ -405,6 +405,62 @@ Fichier : `apps/tempo/tempo.yaml`.
 
 ---
 
+## Tests
+
+Le mode d'emploi (scénarios, pannes, lecture des résultats) est dans le guide [Tests de charge](../docs/tests-de-charge.md). Cette section ne décrit que la configuration.
+
+### toxiproxy (API 8474, proxys 18080, 15000, 18090, 13000)
+
+| Fichier | Rôle |
+| --- | --- |
+| `terraform/app-toxiproxy.tf` | Ports publiés (API et un port par proxy), options de lancement |
+| `apps/toxiproxy/config/toxiproxy.json` | Proxys créés au démarrage, montés dans `/config` |
+| `apps/toxiproxy/toxi.sh` | Commande `toxi` de la VM (installée dans `/usr/local/bin`) |
+
+**Proxys** : chaque entrée de `toxiproxy.json` a un nom (utilisé par `toxi`), une adresse d'écoute dans le conteneur et une cible joignable sur `pilat-apps` :
+
+```json
+{ "name": "site-pilat", "listen": "0.0.0.0:18080", "upstream": "pilat-web:80", "enabled": true }
+```
+
+Un nouveau proxy demande aussi son port dans `ports` de `terraform/app-toxiproxy.tf`, sinon il n'est joignable que depuis les autres conteneurs.
+
+**Options** (`command`) : `-host=0.0.0.0` (API joignable hors du conteneur), `-config` (fichier des proxys), `-proxy-metrics` et `-runtime-metrics` (métriques Prometheus sur `/metrics`, collectées par le job `toxiproxy`).
+
+**État** : les toxiques ajoutés avec `toxi` vivent en mémoire. Un redéploiement qui recrée le conteneur (`toxiproxy.json` modifié, nouvelle image) les efface, et repart des proxys du fichier.
+
+**Supervision** : Uptime Kuma sonde l'API (`/version`, groupe Tests), de même que Blackbox. Les proxys ne sont volontairement pas sondés, puisqu'ils sont faits pour tomber pendant les tests.
+
+**Valider** : `docker run --rm -v /opt/pilat/apps/toxiproxy/config:/c:ro python:3.12-alpine python -m json.tool /c/toxiproxy.json`
+
+### k6 (commande `charge`)
+
+k6 n'a pas de conteneur permanent : `charge` lance un conteneur jetable sur `pilat-apps`, qui s'arrête à la fin du test.
+
+| Fichier | Rôle |
+| --- | --- |
+| `terraform/app-k6.tf` | Télécharge l'image (version dans `images.tf`) et la marque `pilat/k6:current` |
+| `apps/k6/charge.sh` | Commande `charge` de la VM (installée dans `/usr/local/bin`) |
+| `apps/k6/lib/cibles.js` | Cibles (proxy et accès direct), pages visitées, seuils de réussite |
+| `apps/k6/scenarios/*.js` | Un fichier par scénario : profil de charge (`stages`) |
+
+**Réglages courants** :
+
+| Besoin | Où |
+| --- | --- |
+| Changer les seuils (p95, taux d'erreurs) | `SEUILS` dans `lib/cibles.js` |
+| Ajouter une page visitée | `chemins` de la cible dans `lib/cibles.js` |
+| Changer un profil (paliers, durées) | `stages` du scénario |
+| Statistiques envoyées à Prometheus | `K6_PROMETHEUS_RW_TREND_STATS` dans `charge.sh` (défaut p50, p95, p99, max) |
+
+**Métriques** : k6 les écrit dans Prometheus en remote write (`--web.enable-remote-write-receiver`, déjà actif pour Tempo), avec le label `testid`. Elles sont préfixées `k6_` : `k6_vus`, `k6_http_reqs_total`, `k6_http_req_duration_p95`, en secondes… Le tableau de bord est `apps/grafana/dashboards/tests-de-charge.json`.
+
+**Résultats** : un résumé JSON par test dans `/var/lib/pilat/k6/`, qui survit aux redéploiements mais pas à `vagrant destroy`.
+
+**Valider un scénario** sans charger la cible : `charge <scénario> <cible> --vus 1 --iterations 1`.
+
+---
+
 ## Rappels
 
 - **Versions des images** : toutes dans `terraform/images.tf`. Lisez les notes de version avant de changer de version majeure (Grafana, Loki, Tempo, GLPI).
@@ -413,4 +469,4 @@ Fichier : `apps/tempo/tempo.yaml`.
 
 ---
 
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md)

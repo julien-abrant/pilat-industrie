@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform**
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md)
 
 # Terraform — applications de SRV-PILAT
 
@@ -13,7 +13,7 @@ Pour configurer chaque outil (fichiers, réglages utiles, validation), voir le [
 terraform/
 ├── versions.tf          Terraform, providers (docker, random), état local
 ├── providers.tf         Connexion au démon Docker de la VM
-├── variables.tf         apps_root, public_host
+├── variables.tf         apps_root, public_host, compte admin commun
 ├── images.tf            Versions de toutes les images (un seul endroit à modifier)
 ├── network.tf           Réseau pilat-apps (résolution par nom entre conteneurs)
 ├── outputs.tf           urls, ports, mots de passe générés
@@ -35,6 +35,8 @@ terraform/
 ├── app-loki.tf          Stockage : Loki, Tempo
 ├── app-tempo.tf
 ├── app-glpi.tf          Outils IT : GLPI + MariaDB
+├── app-toxiproxy.tf     Tests : Toxiproxy (proxys dans apps/toxiproxy/config/toxiproxy.json)
+├── app-k6.tf            Image k6 marquée pilat/k6:current (commande charge, pas de conteneur)
 │
 └── modules/service/     Module commun : image + conteneur + volumes + labels du portail
 ```
@@ -98,4 +100,4 @@ Le portail l'affiche automatiquement dès qu'elle tourne.
 
 ---
 
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform**
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md)
