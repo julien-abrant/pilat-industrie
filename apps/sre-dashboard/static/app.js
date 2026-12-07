@@ -215,12 +215,26 @@ function lineChart(card, cfg) {
       svgEl('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: v === 0 ? 'baseline' : 'gridline' }, svg);
       svgEl('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = axisNum(v);
     }
-    // Axe X : 5 repères
+    // Axe X : sur plusieurs jours, un repère par minuit (un sur deux si la place manque) ;
+    // sinon 5 repères horaires
     const withDay = r.seconds > 86400;
-    for (let i = 0; i <= 4; i++) {
-      const t = t0 + ((t1 - t0) * i) / 4;
-      const anchor = i === 0 ? 'start' : i === 4 ? 'end' : 'middle';
-      svgEl('text', { x: x(t), y: H - 6, 'text-anchor': anchor }, svg).textContent = timeLabel(t, withDay);
+    if (withDay) {
+      const minuits = [];
+      const d = new Date(t0 * 1000);
+      d.setHours(24, 0, 0, 0);
+      for (; d.getTime() / 1000 < t1; d.setDate(d.getDate() + 1)) minuits.push(d.getTime() / 1000);
+      const pas = (W - m.l - m.r) / minuits.length < 56 ? 2 : 1;
+      minuits.forEach((t, k) => {
+        if (k % pas) return;
+        svgEl('text', { x: x(t), y: H - 6, 'text-anchor': 'middle' }, svg).textContent =
+          new Date(t * 1000).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit' });
+      });
+    } else {
+      for (let i = 0; i <= 4; i++) {
+        const t = t0 + ((t1 - t0) * i) / 4;
+        const anchor = i === 0 ? 'start' : i === 4 ? 'end' : 'middle';
+        svgEl('text', { x: x(t), y: H - 6, 'text-anchor': anchor }, svg).textContent = timeLabel(t, false);
+      }
     }
 
     // Seuil

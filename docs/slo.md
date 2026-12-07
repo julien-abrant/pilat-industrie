@@ -42,7 +42,7 @@ Pourquoi les **5xx seulement** : une erreur 5xx est la faute du service. Un 404 
 
 **Trafic** : le générateur interne de demo-flask appelle l'API toutes les 2 s. 80 % des appels vont sur `/`, 20 % sur `/slow`, et **0,05 %** sur `/error` (variable `TRAFFIC_ERROR_RATE` dans [terraform/app-demo-flask.tf](../terraform/app-demo-flask.tf)). Ce bruit de fond fait tourner le service autour de 99,95 % : il tient le SLO tout en consommant un peu de budget, comme un vrai service. Les sondes de Blackbox et d'Uptime Kuma sur `/health` comptent aussi.
 
-**Fenêtre de 30 jours** : la rétention de Prometheus est de 30 jours, pour couvrir toute la fenêtre. Sur une VM neuve, la fenêtre ne contient que les données depuis la création : le SLI sur 30 jours porte alors sur cette période plus courte. Juste après un test de panne, il peut donc passer sous 99,9 % alors que le budget reste largement positif. Une panne de 5 minutes pèse lourd sur 2 heures d'historique, et peu sur un mois. Le budget en minutes, lui, ne dépend pas de la durée d'historique (voir [plus bas](#les-requêtes-promql)).
+**Fenêtre de 30 jours** : la rétention de Prometheus est de 100 jours : elle couvre toute la fenêtre, plus les 90 jours d'[historique simulé](sre-dashboard.md#historique-simulé). Sur une VM neuve, la fenêtre ne contient que les données depuis la création : le SLI sur 30 jours porte alors sur cette période plus courte. Juste après un test de panne, il peut donc passer sous 99,9 % alors que le budget reste largement positif. Une panne de 5 minutes pèse lourd sur 2 heures d'historique, et peu sur un mois. Le budget en minutes, lui, ne dépend pas de la durée d'historique (voir [plus bas](#les-requêtes-promql)).
 
 ## Les requêtes PromQL
 

@@ -248,7 +248,7 @@ Les scénarios du dossier [apps/k6/](../apps/k6/) visent les noms internes (`tox
 - **Les alertes peuvent se déclencher** pendant un stress : `CPUElevee`, `SiteLent`, et des mails dans Mailpit. C'est attendu : c'est aussi une façon de vérifier la chaîne d'alerte.
 - **Toujours finir par `toxi reset`.** Un toxique oublié fausse les tests suivants. Les toxiques ne survivent pas au redémarrage du conteneur toxiproxy.
 - **GLPI et Grafana** sont plus lourds que le site : commencez par `charge fumee`, puis `charge charge`, avant un stress.
-- Le test `endurance` remplit Prometheus et Loki plus que d'habitude (rétention de 30 jours).
+- Le test `endurance` remplit Prometheus et Loki plus que d'habitude (Prometheus garde 100 jours, Loki 7 jours).
 
 ## Ajouter une cible ou un scénario
 

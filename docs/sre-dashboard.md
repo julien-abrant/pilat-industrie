@@ -13,6 +13,7 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 - [Fonctionnement](#fonctionnement)
 - [Déploiement et supervision](#déploiement-et-supervision)
 - [Modifier le tableau de bord](#modifier-le-tableau-de-bord)
+- [Historique simulé](#historique-simulé)
 - [Dépannage](#dépannage)
 
 ## Ce qu'affiche la page
@@ -152,6 +153,62 @@ Recettes courantes, toutes dans `app.js` :
 - **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
+
+## Historique simulé
+
+Pour que les graphiques aient du recul dès l'installation, Prometheus contient **90 jours d'historique simulé**. Ces données sont fausses mais réalistes : journées de bureau et nuits calmes, week-ends, croissance du trafic, déploiements, bruit de fond d'erreurs (0,05 % des appels, comme le générateur réel), et une série d'incidents datés. Les données réelles prennent le relais à la fin de l'historique : le budget, les alertes et les courbes se raccordent sans rupture.
+
+Ce qui est simulé : les séries utilisées par ce tableau de bord et par le tableau « SLO demo-flask » de Grafana.
+
+| Série | Contenu |
+| --- | --- |
+| `http_server_duration_milliseconds_*` | Trafic, codes HTTP et latence de demo-flask, par route et par processus (un identifiant par déploiement) |
+| `slo:demo_flask_*` | Séries du SLO, calculées avec les mêmes formules que les règles d'enregistrement |
+| `probe_success`, `probe_duration_seconds` | Sondes Blackbox |
+| `node_cpu_seconds_total`, `node_memory_*`, `node_filesystem_*` | CPU, mémoire et disque de la VM |
+| `container_cpu_usage_seconds_total` | CPU des conteneurs |
+| `ALERTS` | Alertes déclenchées, avec les mêmes conditions et durées `for` que les règles |
+
+Les autres tableaux de Grafana (nginx, réseau, traces, k6) n'ont que des données réelles. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
+
+### Le scénario
+
+Dates relatives à la génération : le jour J est celui du lancement du script.
+
+| Quand | Durée | Incident | Ce qu'on voit |
+| --- | --- | --- | --- |
+| J−86, 10:20 | 14 min | Déploiement v1.4 raté, retour arrière | 503 sur 100 % des requêtes, `SLOBudgetBrule`, sonde demo-flask en échec |
+| J−79, 02:40 | 45 min | Sauvegarde nocturne de la base GLPI | CPU de la VM à 92 %, `CPUElevee`, latences ×3 |
+| J−71, 14:05 | 27 min | Mise à jour de GLPI | Sonde GLPI en échec |
+| J−65 à J−63 | 2 jours | Fuite mémoire de demo-flask | Mémoire qui grimpe, `MemoireFaible`, 8 % d'erreurs avant redémarrage |
+| J−54, 16:30 | 30 min | Test de charge k6 | Trafic ×6, latence ×4, CPU à 70 % |
+| J−47, 01:15 | 9 h | Logs en boucle | Disque rempli jusqu'à 87 %, `DisquePresquePlein`, puis nettoyage |
+| J−33, 11:15 | 5 min | Hôte Docker figé | Toutes les sondes en échec, 503 sur 100 % des requêtes |
+| J−24, 15:50 | 5 h | Régression de latence (v1.7) | `/slow` ×2,2, 0,8 % d'erreurs, corrigé par un redéploiement |
+| J−12, 08:55 | 16 min | Base de sessions saturée | 503 sur un quart des requêtes, `SLOBudgetBrule` |
+| J−5, 13:30 | 9 min | Site Pilat lent | Sonde du site à 1,6 s, `SiteLent` |
+| J−2, 22:10 | 4 min | Redémarrage de Loki | Sonde Loki en échec |
+
+S'y ajoutent trois déploiements de routine (J−75, J−40 et J−17, à 11:00). À la fin de l'historique, il reste **22,8 min de budget sur 43,2** et le SLI sur 30 jours est de **99,94 %**. Le SLO est tenu, mais l'incident de J−33 vient tout juste de sortir de la fenêtre glissante : sur 7 jours, le graphique du budget montre une marche vers le haut.
+
+### Régénérer l'historique
+
+Le script **supprime définitivement toutes les métriques de Prometheus** avant d'importer la simulation. Il faut donc le relancer seulement sur une VM neuve, ou pour repartir d'un historique propre. Dans la VM :
+
+```bash
+sudo bash /opt/pilat/apps/prometheus/historique/historique-simule.sh --oui            # 90 jours
+sudo bash /opt/pilat/apps/prometheus/historique/historique-simule.sh --oui --jours 30 # plus court
+```
+
+Il dure environ 2 minutes, en cinq étapes :
+
+1. **Capture des séries réelles** : il relève leurs labels exacts et la valeur actuelle des compteurs, pour que l'historique se raccorde au direct.
+2. **Génération** : un fichier OpenMetrics par jour, environ 100 Mo chacun, dans `/var/tmp/pilat-historique`.
+3. **Conversion en blocs Prometheus** : `promtool tsdb create-blocks-from openmetrics`, lancé dans l'image de Prometheus.
+4. **Import** : il arrête Prometheus, vide le volume `prometheus-data`, y dépose les blocs, puis redémarre Prometheus.
+5. **Redémarrage de demo-flask** : ses compteurs repartent de zéro, comme après un déploiement.
+
+Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. Le scénario se modifie dans la liste `INCIDENTS` de [`simuler.py`](../apps/prometheus/historique/simuler.py). Le résultat est reproductible : la graine du générateur aléatoire est fixe. La rétention de Prometheus est de 100 jours (`--storage.tsdb.retention.time` dans [app-prometheus.tf](../terraform/app-prometheus.tf)) : au-delà, les blocs les plus anciens sont supprimés.
 
 ## Dépannage
 
