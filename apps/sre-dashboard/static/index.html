@@ -72,13 +72,13 @@
       </div>
     </section>
 
-    <!-- 2. Services et conteneurs -->
-    <section class="section" aria-labelledby="avail-title">
+    <!-- 2. SLO par catégorie, conteneurs et logs -->
+    <section class="section" aria-labelledby="cat-title">
       <div class="section-head">
-        <h2 id="avail-title">Services et conteneurs</h2>
-        <p class="muted">Le détail par conteneur : qui met l'infrastructure en défaut · SLO de 99,9 % sur 30 jours pour chacun, soit 43,2 min de budget · sonde HTTP, sonde TCP ou collecte Prometheus · chaque case couvre 1/48 de la période · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-conteneurs" data-host-link="3000:/d/sre-slo-conteneurs">détail dans Grafana</a></p>
+        <h2 id="cat-title">SLO par catégorie</h2>
+        <p class="muted">Les catégories du portail · une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas · 99,9 % sur 30 jours, soit 43,2 min de budget chacune · ouvrez une catégorie pour voir ses conteneurs et leurs logs · chaque case couvre 1/48 de la période · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-categories" data-host-link="3000:/d/sre-slo-categories">détail dans Grafana</a></p>
       </div>
-      <article class="card" id="availability"></article>
+      <article class="card" id="categories"></article>
     </section>
 
     <!-- 3. Infrastructure -->
@@ -114,9 +114,45 @@
   </div>
 
   <footer class="wrap footer">
-    Données : Prometheus, Alertmanager, demo-flask, Toxiproxy · lecture seule ·
+    Données : Prometheus, Alertmanager, Loki, demo-flask, Toxiproxy · lecture seule ·
     documentation : <code>docs/sre-dashboard.md</code>
   </footer>
+
+  <dialog id="logs-dialog" class="logs-dialog" aria-labelledby="logs-title">
+    <div class="logs-head">
+      <div>
+        <h2 id="logs-title">Logs</h2>
+        <p id="logs-sub" class="muted">—</p>
+      </div>
+      <button type="button" id="logs-close" class="logs-close" aria-label="Fermer">✕</button>
+    </div>
+    <form id="logs-form" class="logs-controls">
+      <label>Période
+        <select id="logs-periode">
+          <option value="900">15 min</option>
+          <option value="3600" selected>1 h</option>
+          <option value="21600">6 h</option>
+          <option value="86400">24 h</option>
+          <option value="604800">7 jours</option>
+        </select>
+      </label>
+      <label>Lignes
+        <select id="logs-limite">
+          <option value="100">100</option>
+          <option value="200" selected>200</option>
+          <option value="500">500</option>
+          <option value="1000">1 000</option>
+        </select>
+      </label>
+      <label class="logs-filtre">Contient
+        <input type="search" id="logs-filtre" placeholder="ex. ERROR, 503, timeout" maxlength="200">
+      </label>
+      <button type="submit" id="logs-refresh" class="logs-action">Actualiser</button>
+      <a id="logs-grafana" class="logs-link" href="#" target="_blank" rel="noopener">Ouvrir dans Grafana</a>
+    </form>
+    <p id="logs-state" class="muted logs-state">—</p>
+    <ol id="logs-list" class="logs-list"></ol>
+  </dialog>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   <script src="app.js"></script>

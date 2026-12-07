@@ -124,7 +124,7 @@ Les 20 conteneurs sont rangés en six catégories, celles qu'affiche le portail.
 | `grafana` | Supervision | Tableaux de bord, logs et traces | 3000 | 13.2.7 | [`apps/grafana/`](../apps/grafana/) |
 | `mailpit` | Supervision | Boîte mail de test | 8025, SMTP 1025 | v1.34.1 | variables `MP_*` |
 | `uptime-kuma` | Supervision | Disponibilité de chaque outil | 3001 | 2.5.13 | [`apps/uptime-kuma/`](../apps/uptime-kuma/) |
-| `sre-dashboard` | Supervision | Tableau de bord SRE maison : SLO de l'infrastructure et des conteneurs, infra, alertes ([guide](sre-dashboard.md)) | 8090 | python 3.12-alpine | [`apps/sre-dashboard/`](../apps/sre-dashboard/) |
+| `sre-dashboard` | Supervision | Tableau de bord SRE maison : SLO de l'infrastructure et par catégorie, conteneurs et leurs logs, infra, alertes ([guide](sre-dashboard.md)) | 8090 | python 3.12-alpine | [`apps/sre-dashboard/`](../apps/sre-dashboard/) |
 | `node-exporter` | Collecte | Métriques de la VM, sur le réseau de l'hôte | 9100 | v1.13.1 | options `command` |
 | `cadvisor` | Collecte | Métriques des conteneurs | 8081 | v0.55.1 | options `command` |
 | `blackbox-exporter` | Collecte | Sondes HTTP des applications, sonde TCP de la base GLPI | 9115 | v0.30.0 | [`apps/blackbox-exporter/`](../apps/blackbox-exporter/) |
@@ -152,11 +152,11 @@ Deux liens ne sont pas tracés : Prometheus lit aussi les métriques de demo-fla
 | Traces | demo-flask → OTel Collector → Tempo | [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml), [`apps/tempo/tempo.yaml`](../apps/tempo/tempo.yaml) |
 | Alertes | Prometheus → Alertmanager → Mailpit (SMTP `mailpit:1025`) | [`apps/prometheus/rules/alerts.yml`](../apps/prometheus/rules/alerts.yml), [`apps/alertmanager/alertmanager.yml`](../apps/alertmanager/alertmanager.yml) |
 
-Les 10 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve` (dans `alerts.yml`), `SLOInfraBudgetBrule` et `SLOInfraBudgetEpuise`, les alertes du [SLO global de l'infrastructure](slo.md) (burn rate trop élevé, budget épuisé, dans `slo-infra.yml`), et `BudgetConteneurEpuise`, quand un conteneur a épuisé son budget sur 30 jours (dans `slo-conteneurs.yml`).
+Les 10 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve` (dans `alerts.yml`), `SLOInfraBudgetBrule` et `SLOInfraBudgetEpuise`, les alertes du [SLO global de l'infrastructure](slo.md) (burn rate trop élevé, budget épuisé, dans `slo-infra.yml`), et `SLOCategorieBudgetEpuise`, quand une catégorie a épuisé son budget sur 30 jours (dans `slo-infra.yml` aussi).
 
-Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO de l'infrastructure » et « SLO des conteneurs » sont dans le dossier SRE Pilat.
+Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO de l'infrastructure » et « SLO par catégorie » sont dans le dossier SRE Pilat.
 
-Le [tableau de bord SRE](sre-dashboard.md) (port 8090) lit les mêmes sources que Grafana, Prometheus et Alertmanager, ainsi que l'état des tests de panne. Il les résume sur une seule page : SLO global de l'infrastructure, détail par conteneur, VM, alertes.
+Le [tableau de bord SRE](sre-dashboard.md) (port 8090) lit les mêmes sources que Grafana, Prometheus, Alertmanager et Loki, ainsi que l'état des tests de panne. Il les résume sur une seule page : SLO global de l'infrastructure, détail par catégorie avec les conteneurs et leurs logs, VM, alertes.
 
 ## Comptes et Uptime Kuma
 

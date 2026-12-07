@@ -1,13 +1,13 @@
-# Tableau de bord SRE : SLO de l'infrastructure et des conteneurs, VM et alertes — apps/sre-dashboard
+# Tableau de bord SRE : SLO global et par catégorie, conteneurs et leurs logs, VM, alertes — apps/sre-dashboard
 # Interface maison : un petit serveur Python sert la page et relaie en lecture seule
-# Prometheus, Alertmanager, demo-flask (/chaos) et Toxiproxy (/proxies).
+# Prometheus, Alertmanager, Loki (logs), demo-flask (/chaos) et Toxiproxy (/proxies).
 
 module "sre_dashboard" {
   source      = "./modules/service"
   name        = "sre-dashboard"
   app         = "sre-dashboard"
   category    = "Supervision"
-  description = "Tableau de bord SRE : SLO de l'infrastructure, conteneurs, alertes"
+  description = "Tableau de bord SRE : SLO global et par catégorie, logs, alertes"
   web_port    = 8090
 
   image        = local.images.sre_dashboard
@@ -21,5 +21,5 @@ module "sre_dashboard" {
     test = ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
   }
 
-  depends_on = [module.prometheus, module.alertmanager]
+  depends_on = [module.prometheus, module.alertmanager, module.loki]
 }

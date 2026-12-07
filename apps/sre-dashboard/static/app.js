@@ -14,7 +14,7 @@ const RANGES = {
   '7d': { seconds: 604800, step: 1800, window: '1h' },
 };
 const REFRESH_MS = 30000;
-const SLO_TARGET = 0.999; // doit suivre slo:infra:objectif et slo:conteneurs:objectif (apps/prometheus/rules/)
+const SLO_TARGET = 0.999; // doit suivre slo:infra:objectif (apps/prometheus/rules/slo-infra.yml)
 const BURN_ALERT = 14.4;
 
 let rangeKey = RANGES[localStorage.getItem('sre-range')] ? localStorage.getItem('sre-range') : '1h';
@@ -504,9 +504,11 @@ async function loadInfraSlo() {
   return { restant, burn1h, burn5m, injoignables: injoignables || 0 };
 }
 
-// --- Services et conteneurs : SLO de disponibilité de chacun des 20 conteneurs -------------
-// Même définition que apps/prometheus/rules/slo-conteneurs.yml : sonde HTTP ou TCP quand le
-// conteneur en a une, sinon réussite de la collecte Prometheus (up). fenetre = null : valeur instantanée.
+// --- SLO par catégorie : mêmes catégories que le portail, conteneurs et logs ----------------
+// Règles : apps/prometheus/rules/slo-infra.yml. Une catégorie est en défaut dès qu'un seul de
+// ses conteneurs ne répond pas. Les conteneurs n'ont pas de SLO propre : seulement leur état.
+// Disponibilité d'un conteneur : sonde HTTP ou TCP, sinon collecte Prometheus (up).
+// fenetre = null : valeur instantanée.
 function dispoExpr(fenetre) {
   const f = (sel) => (fenetre ? `avg_over_time(${sel}[${fenetre}])` : sel);
   return `max by (conteneur) (label_replace(${f('probe_success{job=~"blackbox-http|blackbox-tcp"}')}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`
@@ -522,73 +524,120 @@ const NOMS = {
 };
 const COLLECTE = ['node-exporter', 'cadvisor', 'nginx-exporter', 'otel-collector', 'alloy', 'blackbox-exporter'];
 const SOURCE = (c) => (c === 'glpi-db' ? 'sonde TCP 3306' : COLLECTE.includes(c) ? 'collecte Prometheus' : 'sonde HTTP');
+// Ordre du portail
+const CATEGORIES = ['Applications', 'Supervision', 'Collecte', 'Stockage', 'Outils IT', 'Tests', 'Autres'];
+const categoriesOuvertes = new Set(JSON.parse(localStorage.getItem('sre-categories') || '[]'));
 
 function octets(v) {
   if (v >= 1024 ** 3) return `${num(v / 1024 ** 3, 1)} Go`;
   return `${num(v / 1024 ** 2, 0)} Mo`;
 }
 
-async function loadAvailability() {
+const niveauDispo = (v) => (v === null || v === undefined ? '' : v >= 0.999 ? 'good' : v >= 0.9 ? 'warning' : 'critical');
+
+// Frise de 48 cases sur la période : points [[t, v]] -> cases colorées avec infobulle
+function frise(parent, points, label, t0, duree) {
+  const strip = htmlEl('div', 'strip', null, parent);
+  strip.setAttribute('role', 'img');
+  strip.setAttribute('aria-label', label);
+  for (let i = 0; i < 48; i++) {
+    const a = t0 + (i * duree) / 48;
+    const e = a + duree / 48;
+    const vals = points.filter(([t, v]) => t > a && t <= e && v !== null).map(([, v]) => v);
+    const v = vals.length ? vals.reduce((s, x) => s + x, 0) / vals.length : null;
+    const cell = htmlEl('span', `cell ${niveauDispo(v)}`, null, strip);
+    cell.addEventListener('pointermove', (ev) => showTooltip(ev.clientX, ev.clientY,
+      `${timeLabel(a, true)} → ${timeLabel(e, false)}`,
+      [{ value: v === null ? 'pas de données' : `${num(v * 100, 1)} %`, name: v === null ? '' : 'disponible' }]));
+    cell.addEventListener('pointerleave', hideTooltip);
+  }
+}
+
+async function loadCategories() {
   const r = RANGES[rangeKey];
-  const cellStep = Math.max(r.step, Math.round(r.seconds / 48));
-  const parC = (res, cle = 'conteneur') => Object.fromEntries(res.map((s) => [s.metric[cle], Number(s.value[1])]));
-  const [now, periode, history, sli30, restant, burn, latence, cpu, mem, meta] = await Promise.all([
-    prom(dispoExpr(null)),
+  const pas = Math.max(60, r.step);
+  const parCle = (res, cle) => Object.fromEntries(res.map((s) => [s.metric[cle], Number(s.value[1])]));
+  const [etat, periode, histo, sli30, restant, burn, latence, cpu, mem] = await Promise.all([
+    prom('slo:conteneur:up'),
     prom(dispoExpr(`${r.seconds}s`)),
-    promRange(dispoExpr(`${cellStep}s`), cellStep),
-    prom('slo:conteneur_sli:ratio_rate30d'),
-    prom('slo:conteneur_budget_restant:minutes'),
-    prom('slo:conteneur_burn_rate:1h'),
+    promRange(dispoExpr(`${pas}s`), pas),
+    prom('slo:categorie_sli:ratio_rate30d'),
+    prom('slo:categorie_budget_restant:minutes'),
+    prom('slo:categorie_burn_rate:1h'),
     prom(`max by (conteneur) (label_replace(avg_over_time(probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"}[${r.window}]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`),
     prom(`sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[${r.seconds}s])) * 100`),
     prom('sum by (name) (container_memory_working_set_bytes{name!=""})'),
-    prom('max by (name, container_label_pilat_category) (container_last_seen{name!=""})'),
   ]);
-  const nowMap = parC(now); const perMap = parC(periode); const sliMap = parC(sli30);
-  const resMap = parC(restant); const burnMap = parC(burn); const latMap = parC(latence);
-  const cpuMap = parC(cpu, 'name'); const memMap = parC(mem, 'name');
-  const catMap = Object.fromEntries(meta.map((s) => [s.metric.name, s.metric.container_label_pilat_category]));
-  const histMap = Object.fromEntries(history.map((s) => [s.metric.conteneur, s.points]));
+  const upMap = parCle(etat, 'conteneur');
+  const catDe = Object.fromEntries(etat.map((s) => [s.metric.conteneur, s.metric.categorie || 'Autres']));
+  const perMap = parCle(periode, 'conteneur');
+  const histMap = Object.fromEntries(histo.map((s) => [s.metric.conteneur, s.points]));
+  const sliMap = parCle(sli30, 'categorie'); const resMap = parCle(restant, 'categorie');
+  const burnMap = parCle(burn, 'categorie'); const latMap = parCle(latence, 'conteneur');
+  const cpuMap = parCle(cpu, 'name'); const memMap = parCle(mem, 'name');
   const budgetTotal = (1 - SLO_TARGET) * 43200;
 
-  const conteneurs = Object.keys({ ...nowMap, ...perMap });
-  const down = conteneurs.filter((c) => nowMap[c] !== 1);
-  const sousObjectif = conteneurs.filter((c) => resMap[c] !== undefined && resMap[c] <= 0);
-  // Priorité : en panne, puis le budget le plus entamé, puis l'ordre alphabétique
-  conteneurs.sort((a, b) => ((nowMap[a] === 1) - (nowMap[b] === 1))
-    || ((resMap[a] ?? budgetTotal) - (resMap[b] ?? budgetTotal))
-    || (NOMS[a] || a).localeCompare(NOMS[b] || b));
-
-  const card = $('#availability');
-  card.replaceChildren();
-  const resume = htmlEl('div', 'avail-summary', null, card);
-  badge(resume, down.length ? 'critical' : 'good', down.length
-    ? `${down.length} conteneur(s) injoignable(s) sur ${conteneurs.length}` : `${conteneurs.length} conteneurs joignables`);
-  badge(resume, sousObjectif.length ? 'warning' : 'good', sousObjectif.length
-    ? `${sousObjectif.length} sous l'objectif de 30 jours` : 'Tous tiennent leur SLO de 30 jours');
-  const plusBas = conteneurs.find((c) => resMap[c] !== undefined && resMap[c] < budgetTotal);
-  if (plusBas) htmlEl('span', 'muted', `Budget le plus entamé : ${NOMS[plusBas] || plusBas}, ${num(resMap[plusBas], 1)} min restantes`, resume);
-
-  const head = htmlEl('div', 'avail-row head', null, card);
-  ['Conteneur', 'Dispo. période', 'SLI 30 j', 'Budget', 'Burn 1 h', 'Latence', 'CPU', 'Mémoire', 'Historique de la période']
-    .forEach((t, i) => htmlEl('span', i > 0 && i < 8 ? `num col-${i}` : null, t, head));
+  // Conteneurs par catégorie
+  const parCat = {};
+  for (const c of Object.keys(upMap)) (parCat[catDe[c]] ||= []).push(c);
+  const cats = CATEGORIES.filter((k) => parCat[k]).concat(Object.keys(parCat).filter((k) => !CATEGORIES.includes(k)));
+  const enDefaut = cats.filter((k) => parCat[k].some((c) => upMap[c] !== 1));
+  const sousObjectif = cats.filter((k) => resMap[k] !== undefined && resMap[k] <= 0);
+  // En défaut d'abord, puis l'ordre du portail
+  cats.sort((a, b) => (enDefaut.includes(b) - enDefaut.includes(a)) || (CATEGORIES.indexOf(a) - CATEGORIES.indexOf(b)));
 
   const t1 = Math.floor(Date.now() / 1000);
   const t0 = t1 - r.seconds;
-  const pct = (v, d) => (v === undefined ? '—' : `${num(v * 100, d)} %`);
-  for (const c of conteneurs) {
-    const ok = nowMap[c] === 1;
-    const row = htmlEl('div', 'avail-row', null, card);
-    const name = htmlEl('div', 'avail-cell-name', null, row);
-    badge(name, ok ? 'good' : 'critical', NOMS[c] || c).classList.add('avail-name');
-    htmlEl('div', 'avail-url', `${c} · ${catMap[c] || '—'} · ${SOURCE(c)}`, name);
+  // Disponibilité d'une catégorie à chaque pas : celle de son conteneur le moins disponible
+  const histoCat = (liste) => {
+    const parT = new Map();
+    for (const c of liste) {
+      for (const [t, v] of histMap[c] || []) {
+        if (v === null) continue;
+        parT.set(t, Math.min(parT.has(t) ? parT.get(t) : 1, v));
+      }
+    }
+    return [...parT.entries()].sort((a, b) => a[0] - b[0]);
+  };
+  const pct = (v, d) => (v === undefined || v === null ? '—' : `${num(v * 100, d)} %`);
 
-    htmlEl('span', 'num col-1', pct(perMap[c], 2), row);
-    const sli = htmlEl('span', 'num col-2', pct(sliMap[c], 3), row);
-    if (sliMap[c] !== undefined && sliMap[c] < SLO_TARGET) sli.classList.add('below');
+  const card = $('#categories');
+  card.replaceChildren();
+  const resume = htmlEl('div', 'avail-summary', null, card);
+  const nbDown = Object.values(upMap).filter((v) => v !== 1).length;
+  badge(resume, enDefaut.length ? 'critical' : 'good', enDefaut.length
+    ? `${enDefaut.length} catégorie(s) en défaut sur ${cats.length}` : `${cats.length} catégories opérationnelles`);
+  badge(resume, sousObjectif.length ? 'warning' : 'good', sousObjectif.length
+    ? `${sousObjectif.length} sous l'objectif de 30 jours` : 'Toutes tiennent leur SLO de 30 jours');
+  htmlEl('span', 'muted', `${Object.keys(upMap).length - nbDown} / ${Object.keys(upMap).length} conteneurs UP · cliquez sur une catégorie pour voir ses conteneurs`, resume);
 
-    const b = htmlEl('div', 'num col-3 budget-cell', null, row);
-    const res = resMap[c];
+  const head = htmlEl('div', 'cat-row head', null, card);
+  ['Catégorie', 'Dispo. période', 'SLI 30 j', 'Budget', 'Burn 1 h', 'Historique de la période']
+    .forEach((t, i) => htmlEl('span', i > 0 && i < 5 ? `num col-${i}` : null, t, head));
+
+  for (const k of cats) {
+    const liste = parCat[k].sort((a, b) => ((upMap[a] === 1) - (upMap[b] === 1)) || (NOMS[a] || a).localeCompare(NOMS[b] || b));
+    const defaut = enDefaut.includes(k);
+    const det = htmlEl('details', `cat${defaut ? ' defaut' : ''}`, null, card);
+    det.open = categoriesOuvertes.has(k);
+    det.addEventListener('toggle', () => {
+      if (det.open) categoriesOuvertes.add(k); else categoriesOuvertes.delete(k);
+      localStorage.setItem('sre-categories', JSON.stringify([...categoriesOuvertes]));
+    });
+    const sum = htmlEl('summary', 'cat-row', null, det);
+    const nom = htmlEl('div', 'avail-cell-name', null, sum);
+    badge(nom, defaut ? 'critical' : 'good', k).classList.add('avail-name');
+    const up = liste.filter((c) => upMap[c] === 1).length;
+    htmlEl('div', 'avail-url', `${up} / ${liste.length} conteneurs UP${defaut ? ' · en défaut' : ''}`, nom);
+
+    const hc = histoCat(liste);
+    const dispoPer = hc.length ? hc.reduce((s, [, v]) => s + v, 0) / hc.length : null;
+    htmlEl('span', 'num col-1', pct(dispoPer, 2), sum);
+    const sli = htmlEl('span', 'num col-2', pct(sliMap[k], 3), sum);
+    if (sliMap[k] !== undefined && sliMap[k] < SLO_TARGET) sli.classList.add('below');
+
+    const b = htmlEl('div', 'num col-3 budget-cell', null, sum);
+    const res = resMap[k];
     htmlEl('span', null, res === undefined ? '—' : `${num(res, 1)} min`, b);
     const meter = htmlEl('div', 'meter small', null, b);
     const fill = htmlEl('div', 'meter-fill', null, meter);
@@ -597,31 +646,89 @@ async function loadAvailability() {
     if (res !== undefined && res <= 0) fill.classList.add('critical');
     else if (ratio < 0.25) fill.classList.add('warning');
 
-    const bu = burnMap[c];
-    const burnCell = htmlEl('span', 'num col-4', bu === undefined ? '—' : `× ${num(bu, bu < 10 ? 1 : 0)}`, row);
+    const bu = burnMap[k];
+    const burnCell = htmlEl('span', 'num col-4', bu === undefined ? '—' : `× ${num(bu, bu < 10 ? 1 : 0)}`, sum);
     if (bu >= BURN_ALERT) burnCell.classList.add('below');
-    htmlEl('span', 'num col-5', latMap[c] === undefined ? '—' : `${num(latMap[c] * 1000, 0)} ms`, row);
-    htmlEl('span', 'num col-6', cpuMap[c] === undefined ? '—' : `${num(cpuMap[c], cpuMap[c] < 10 ? 1 : 0)} %`, row);
-    htmlEl('span', 'num col-7', memMap[c] === undefined ? '—' : octets(memMap[c]), row);
+    frise(sum, hc, `Historique de disponibilité de la catégorie ${k}`, t0, r.seconds);
 
-    // Frise : 48 cases sur la période, couleur de statut + infobulle
-    const strip = htmlEl('div', 'strip', null, row);
-    strip.setAttribute('role', 'img');
-    strip.setAttribute('aria-label', `Historique de disponibilité de ${NOMS[c] || c}`);
-    const pts = histMap[c] || [];
-    for (let i = 0; i < 48; i++) {
-      const a = t0 + (i * r.seconds) / 48;
-      const e = a + r.seconds / 48;
-      const inCell = pts.filter(([t, v]) => t > a && t <= e && v !== null).map(([, v]) => v);
-      const v = inCell.length ? inCell.reduce((s, x) => s + x, 0) / inCell.length : null;
-      const cell = htmlEl('span', `cell ${v === null ? '' : v >= 0.999 ? 'good' : v >= 0.9 ? 'warning' : 'critical'}`, null, strip);
-      cell.addEventListener('pointermove', (ev) => showTooltip(ev.clientX, ev.clientY,
-        `${timeLabel(a, true)} → ${timeLabel(e, false)}`,
-        [{ value: v === null ? 'pas de données' : `${num(v * 100, 1)} %`, name: v === null ? '' : 'disponible' }]));
-      cell.addEventListener('pointerleave', hideTooltip);
+    // Conteneurs de la catégorie (sans SLO propre)
+    const corps = htmlEl('div', 'cat-body', null, det);
+    const h2 = htmlEl('div', 'ct-row head', null, corps);
+    ['Conteneur', 'Dispo. période', 'Latence', 'CPU', 'Mémoire', 'Historique', '']
+      .forEach((t, i) => htmlEl('span', i > 0 && i < 5 ? `num col-${i}` : null, t, h2));
+    for (const c of liste) {
+      const ok = upMap[c] === 1;
+      const row = htmlEl('div', 'ct-row', null, corps);
+      const n = htmlEl('div', 'avail-cell-name', null, row);
+      badge(n, ok ? 'good' : 'critical', NOMS[c] || c).classList.add('avail-name');
+      htmlEl('div', 'avail-url', `${c} · ${SOURCE(c)}`, n);
+      htmlEl('span', 'num col-1', pct(perMap[c], 2), row);
+      htmlEl('span', 'num col-2', latMap[c] === undefined ? '—' : `${num(latMap[c] * 1000, 0)} ms`, row);
+      htmlEl('span', 'num col-3', cpuMap[c] === undefined ? '—' : `${num(cpuMap[c], cpuMap[c] < 10 ? 1 : 0)} %`, row);
+      htmlEl('span', 'num col-4', memMap[c] === undefined ? '—' : octets(memMap[c]), row);
+      frise(row, histMap[c] || [], `Historique de disponibilité de ${NOMS[c] || c}`, t0, r.seconds);
+      const btn = htmlEl('button', 'logs-btn', 'Logs', row);
+      btn.type = 'button';
+      btn.setAttribute('aria-label', `Voir les logs de ${NOMS[c] || c}`);
+      btn.addEventListener('click', () => ouvrirLogs(c));
     }
   }
-  return { total: conteneurs.length, down: down.length, sousObjectif: sousObjectif.length };
+  return { down: nbDown, categoriesEnDefaut: enDefaut.length, sousObjectif: sousObjectif.length };
+}
+
+// --- Logs d'un conteneur (Loki, via /api/logs) ---------------------------------------------
+let logsConteneur = null;
+
+function ouvrirLogs(c) {
+  logsConteneur = c;
+  const dlg = $('#logs-dialog');
+  $('#logs-title').textContent = `Logs de ${NOMS[c] || c}`;
+  $('#logs-sub').textContent = `conteneur ${c} · Loki, collecte par Alloy`;
+  const g = $('#logs-grafana');
+  g.href = `${location.protocol}//${location.hostname}:3000/d/sre-slo-categories?var-conteneur=${encodeURIComponent(c)}`;
+  if (!dlg.open) dlg.showModal();
+  chargerLogs();
+}
+
+async function chargerLogs() {
+  if (!logsConteneur) return;
+  const liste = $('#logs-list');
+  const etat = $('#logs-state');
+  etat.textContent = 'Chargement…';
+  const params = new URLSearchParams({
+    conteneur: logsConteneur,
+    secondes: $('#logs-periode').value,
+    limite: $('#logs-limite').value,
+  });
+  const filtre = $('#logs-filtre').value.trim();
+  if (filtre) params.set('filtre', filtre);
+  try {
+    const data = await getJSON(`/api/logs?${params}`);
+    liste.replaceChildren();
+    for (const l of data.lignes) {
+      const niv = /^(error|critical|fatal)$/.test(l.niveau) ? 'error' : l.niveau === 'warn' ? 'warn' : '';
+      const li = htmlEl('li', `log-line ${niv}`, null, liste);
+      htmlEl('time', 'log-ts', new Date(l.ts * 1000).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }), li);
+      htmlEl('span', `log-flux ${l.flux}`, l.flux || '—', li);
+      htmlEl('span', 'log-text', l.ligne, li);
+    }
+    etat.textContent = data.lignes.length
+      ? `${data.lignes.length} ligne(s), les plus récentes en haut · requête ${data.requete}`
+      : `Aucune ligne sur la période · requête ${data.requete}`;
+  } catch (e) {
+    liste.replaceChildren();
+    etat.textContent = `Logs indisponibles : ${e.message}`;
+  }
+}
+
+function initLogs() {
+  const dlg = $('#logs-dialog');
+  $('#logs-close').addEventListener('click', () => dlg.close());
+  $('#logs-periode').addEventListener('change', chargerLogs);
+  $('#logs-limite').addEventListener('change', chargerLogs);
+  $('#logs-form').addEventListener('submit', (ev) => { ev.preventDefault(); chargerLogs(); });
+  dlg.addEventListener('click', (ev) => { if (ev.target === dlg) dlg.close(); }); // clic hors du cadre
+  dlg.addEventListener('close', () => { logsConteneur = null; });
 }
 
 async function loadInfra() {
@@ -721,11 +828,11 @@ async function loadChaos() {
   return parts.length > 0;
 }
 
-function setGlobalStatus({ alerts, conteneurs, infra, chaos }) {
+function setGlobalStatus({ alerts, categories, infra, chaos }) {
   let level = 'good';
   let label = 'Infrastructure opérationnelle : les 20 conteneurs répondent';
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
-  const down = Math.max(conteneurs.down, infra.injoignables);
+  const down = Math.max(categories.down, infra.injoignables);
   if (down > 0 || critical > 0) {
     level = 'critical';
     label = down > 0 ? `Infrastructure en défaut : ${down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
@@ -736,9 +843,9 @@ function setGlobalStatus({ alerts, conteneurs, infra, chaos }) {
     // Même logique que l'alerte SLOInfraBudgetBrule : les deux fenêtres doivent brûler
     level = 'warning';
     label = 'Budget de l\'infrastructure consommé trop vite';
-  } else if (conteneurs.sousObjectif > 0) {
+  } else if (categories.sousObjectif > 0) {
     level = 'warning';
-    label = `${conteneurs.sousObjectif} conteneur(s) sous l'objectif de 30 jours`;
+    label = `${categories.sousObjectif} catégorie(s) sous l'objectif de 30 jours`;
   } else if (alerts.length > 0) {
     level = 'warning';
     label = `${alerts.length} alerte(s) à surveiller`;
@@ -760,16 +867,16 @@ async function refresh() {
   refreshing = true;
   document.body.classList.add('loading'); // les graphiques gardent leur rendu, en transparence
   const safe = (p, card, title) => p.catch((e) => { if (card) showError(card, title, e); return null; });
-  const [alerts, conteneurs, infra, chaos] = await Promise.all([
+  const [alerts, categories, infra, chaos] = await Promise.all([
     safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
-    safe(loadAvailability(), $('#availability'), 'Services et conteneurs'),
+    safe(loadCategories(), $('#categories'), 'SLO par catégorie'),
     safe(loadInfraSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
     safe(loadChaos(), null),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),
   ]);
   setGlobalStatus({
     alerts: alerts || [],
-    conteneurs: conteneurs || { down: 0, sousObjectif: 0 },
+    categories: categories || { down: 0, sousObjectif: 0 },
     infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0 },
     chaos: !!chaos,
   });
@@ -791,5 +898,6 @@ document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('cli
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawAll, 150); });
 setHostLinks();
+initLogs();
 selectRange(rangeKey);
 setInterval(refresh, REFRESH_MS);

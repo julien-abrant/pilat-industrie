@@ -12,7 +12,7 @@ Deux étapes, lancées par historique-simule.sh (voir docs/sre-dashboard.md) :
 
 Séries simulées : celles du tableau de bord SRE (trafic, erreurs et latence de
 demo-flask, sondes Blackbox, CPU, mémoire et disque de la VM, CPU des conteneurs),
-la série ALERTS. Les SLO des conteneurs (rules/slo-conteneurs.yml) se calculent sur les sondes.
+la série ALERTS. Les SLO (rules/slo-infra.yml) se calculent sur les sondes.
 Le scénario d'incidents est la liste INCIDENTS ci-dessous. Bibliothèque standard seule,
 résultat reproductible (graine fixe).
 """

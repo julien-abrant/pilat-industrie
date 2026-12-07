@@ -1,0 +1,186 @@
+{
+  "uid": "sre-slo-categories",
+  "title": "SLO par catégorie",
+  "description": "SLO de disponibilité de chaque catégorie du portail : une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas. 99,9 % sur 30 jours, soit 43,2 min de budget chacune. Puis l'état et les logs de chaque conteneur. Règles : apps/prometheus/rules/slo-infra.yml",
+  "tags": ["sre-pilat", "slo", "categories"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-24h", "to": "now" },
+  "links": [
+    { "title": "SLO de l'infrastructure", "type": "link", "url": "/d/sre-slo-infra", "icon": "dashboard", "keepTime": true }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "categorie", "label": "Catégorie", "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "query": "label_values(slo:conteneur:up, categorie)", "refId": "A" },
+        "definition": "label_values(slo:conteneur:up, categorie)",
+        "includeAll": true, "multi": true, "refresh": 2, "sort": 1,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      },
+      {
+        "name": "conteneur", "label": "Conteneur", "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "query": "label_values(slo:conteneur:up{categorie=~\"$categorie\"}, conteneur)", "refId": "A" },
+        "definition": "label_values(slo:conteneur:up{categorie=~\"$categorie\"}, conteneur)",
+        "includeAll": true, "multi": true, "refresh": 2, "sort": 1,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1, "type": "table", "title": "SLO par catégorie",
+      "description": "Une ligne par catégorie, la plus entamée en haut. SLI : part des minutes où tous ses conteneurs répondaient. Burn rate : 1 = budget dépensé pile en 30 jours.",
+      "gridPos": { "x": 0, "y": 0, "w": 13, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "slo:categorie_sli:ratio_rate30d{categorie=~\"$categorie\"}", "instant": true, "format": "table" },
+        { "refId": "B", "expr": "slo:categorie_budget_restant:minutes{categorie=~\"$categorie\"}", "instant": true, "format": "table" },
+        { "refId": "C", "expr": "slo:categorie_burn_rate:1h{categorie=~\"$categorie\"}", "instant": true, "format": "table" },
+        { "refId": "D", "expr": "slo:categorie_conteneurs:suivis{categorie=~\"$categorie\"} - slo:categorie_conteneurs:injoignables{categorie=~\"$categorie\"}", "instant": true, "format": "table" },
+        { "refId": "E", "expr": "slo:categorie_conteneurs:suivis{categorie=~\"$categorie\"}", "instant": true, "format": "table" }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        { "id": "organize", "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": { "categorie": 0, "Value #D": 1, "Value #E": 2, "Value #A": 3, "Value #B": 4, "Value #C": 5 },
+            "renameByName": { "categorie": "Catégorie", "Value #D": "UP", "Value #E": "Conteneurs", "Value #A": "SLI 30 jours", "Value #B": "Budget restant", "Value #C": "Burn rate 1 h" }
+        } },
+        { "id": "sortBy", "options": { "sort": [ { "field": "Budget restant", "desc": false } ] } }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto" } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "SLI 30 jours" }, "properties": [
+            { "id": "unit", "value": "percentunit" }, { "id": "decimals", "value": 3 },
+            { "id": "custom.cellOptions", "value": { "type": "color-text" } },
+            { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 0.999 } ] } }
+          ] },
+          { "matcher": { "id": "byName", "options": "Budget restant" }, "properties": [
+            { "id": "unit", "value": "m" }, { "id": "decimals", "value": 1 }, { "id": "min", "value": 0 }, { "id": "max", "value": 43.2 },
+            { "id": "custom.cellOptions", "value": { "type": "gauge", "mode": "basic", "valueDisplayMode": "text" } },
+            { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "orange", "value": 0.1 }, { "color": "#c07a2c", "value": 10.8 } ] } }
+          ] },
+          { "matcher": { "id": "byName", "options": "Burn rate 1 h" }, "properties": [
+            { "id": "decimals", "value": 1 },
+            { "id": "custom.cellOptions", "value": { "type": "color-text" } },
+            { "id": "thresholds", "value": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 14.4 } ] } }
+          ] }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "id": 2, "type": "state-timeline", "title": "Disponibilité par catégorie",
+      "description": "Minute par minute : vert quand tous les conteneurs de la catégorie répondent, rouge dès qu'un seul manque une sonde.",
+      "gridPos": { "x": 13, "y": 0, "w": 11, "h": 9 },
+      "interval": "1m",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "legendFormat": "{{categorie}}", "expr": "min by (categorie) (min_over_time(slo:conteneur_disponible:ratio_rate1m{categorie=~\"$categorie\"}[$__interval]))" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit", "min": 0, "max": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "green", "value": 1 } ] },
+          "custom": { "fillOpacity": 85, "lineWidth": 0 }
+        }
+      },
+      "options": { "showValue": "never", "mergeValues": true, "rowHeight": 0.8, "legend": { "showLegend": false } }
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Budget restant par catégorie (min)",
+      "description": "Minutes de défaut encore permises sur 30 jours glissants. Chaque défaut y laisse une marche vers le bas.",
+      "gridPos": { "x": 0, "y": 9, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:categorie_budget_restant:minutes{categorie=~\"$categorie\"}", "legendFormat": "{{categorie}}" }],
+      "fieldConfig": { "defaults": { "unit": "m", "decimals": 1, "min": 0, "max": 45, "custom": { "lineWidth": 2, "fillOpacity": 0 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull"], "sortBy": "Last *", "sortDesc": false }, "tooltip": { "mode": "multi", "sort": "asc" } }
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Burn rate sur 1 h par catégorie",
+      "description": "Au-delà de 14,4, la catégorie dépense son budget mensuel en moins de 2 jours.",
+      "gridPos": { "x": 12, "y": 9, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:categorie_burn_rate:1h{categorie=~\"$categorie\"}", "legendFormat": "{{categorie}}" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none", "decimals": 1, "min": 0,
+          "custom": { "lineWidth": 2, "fillOpacity": 0, "thresholdsStyle": { "mode": "dashed" } },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "transparent", "value": null }, { "color": "red", "value": 14.4 } ] }
+        }
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max"], "sortBy": "Max", "sortDesc": true }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 5, "type": "table", "title": "Conteneurs",
+      "description": "État et consommation des conteneurs des catégories choisies. Pas de SLO par conteneur : c'est sa catégorie qui porte l'engagement.",
+      "gridPos": { "x": 0, "y": 18, "w": 12, "h": 11 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "slo:conteneur:up{categorie=~\"$categorie\", conteneur=~\"$conteneur\"}", "instant": true, "format": "table" },
+        { "refId": "B", "expr": "avg_over_time(slo:conteneur_disponible:ratio_rate1m{categorie=~\"$categorie\", conteneur=~\"$conteneur\"}[$__range])", "instant": true, "format": "table" },
+        { "refId": "C", "expr": "max by (categorie, conteneur) (label_replace(sum by (name) (rate(container_cpu_usage_seconds_total{name=~\"$conteneur\"}[5m])) * 100, \"conteneur\", \"$1\", \"name\", \"(.*)\") * on (conteneur) group_left (categorie) (0 * slo:conteneur:up{categorie=~\"$categorie\", conteneur=~\"$conteneur\"} + 1))", "instant": true, "format": "table" },
+        { "refId": "D", "expr": "max by (categorie, conteneur) (label_replace(sum by (name) (container_memory_working_set_bytes{name=~\"$conteneur\"}), \"conteneur\", \"$1\", \"name\", \"(.*)\") * on (conteneur) group_left (categorie) (0 * slo:conteneur:up{categorie=~\"$categorie\", conteneur=~\"$conteneur\"} + 1))", "instant": true, "format": "table" }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        { "id": "organize", "options": {
+            "excludeByName": { "Time": true },
+            "indexByName": { "categorie": 0, "conteneur": 1, "Value #A": 2, "Value #B": 3, "Value #C": 4, "Value #D": 5 },
+            "renameByName": { "categorie": "Catégorie", "conteneur": "Conteneur", "Value #A": "État", "Value #B": "Dispo. période", "Value #C": "CPU", "Value #D": "Mémoire" }
+        } },
+        { "id": "sortBy", "options": { "sort": [ { "field": "État", "desc": false } ] } }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "align": "auto" } },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "État" }, "properties": [
+            { "id": "mappings", "value": [ { "type": "value", "options": { "0": { "text": "Injoignable", "color": "red" }, "1": { "text": "UP", "color": "green" } } } ] },
+            { "id": "custom.cellOptions", "value": { "type": "color-text" } }
+          ] },
+          { "matcher": { "id": "byName", "options": "Dispo. période" }, "properties": [ { "id": "unit", "value": "percentunit" }, { "id": "decimals", "value": 2 } ] },
+          { "matcher": { "id": "byName", "options": "CPU" }, "properties": [ { "id": "unit", "value": "percent" }, { "id": "decimals", "value": 1 } ] },
+          { "matcher": { "id": "byName", "options": "Mémoire" }, "properties": [ { "id": "unit", "value": "bytes" } ] }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    },
+    {
+      "id": 6, "type": "state-timeline", "title": "Disponibilité par conteneur",
+      "description": "Part de sondes ou de collectes réussies, minute par minute.",
+      "gridPos": { "x": 12, "y": 18, "w": 12, "h": 11 },
+      "interval": "1m",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "legendFormat": "{{conteneur}}", "expr": "min by (conteneur) (min_over_time(slo:conteneur_disponible:ratio_rate1m{categorie=~\"$categorie\", conteneur=~\"$conteneur\"}[$__interval]))" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit", "min": 0, "max": 1,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "orange", "value": 0.5 }, { "color": "green", "value": 1 } ] },
+          "custom": { "fillOpacity": 80, "lineWidth": 0 }
+        }
+      },
+      "options": { "showValue": "never", "mergeValues": true, "rowHeight": 0.8, "legend": { "showLegend": false } }
+    },
+    {
+      "id": 7, "type": "logs", "title": "Logs des conteneurs",
+      "description": "Logs Docker collectés par Alloy dans Loki, pour les conteneurs choisis en haut de page (choisissez-en un pour plus de lisibilité).",
+      "gridPos": { "x": 0, "y": 29, "w": 24, "h": 14 },
+      "datasource": { "type": "loki", "uid": "loki" },
+      "targets": [{ "refId": "A", "expr": "{container=~\"$conteneur\"}", "maxLines": 500 }],
+      "options": { "showTime": true, "showLabels": false, "showCommonLabels": false, "wrapLogMessage": true, "prettifyLogMessage": false, "enableLogDetails": true, "sortOrder": "Descending", "dedupStrategy": "none" }
+    },
+    {
+      "id": 8, "type": "text", "title": "Comment lire ce tableau de bord",
+      "gridPos": { "x": 0, "y": 43, "w": 24, "h": 5 },
+      "options": {
+        "mode": "markdown",
+        "content": "**Chaque catégorie du portail a son engagement** : tous ses conteneurs répondent 99,9 % du temps sur 30 jours, soit **43,2 minutes de défaut permises**. Un seul conteneur injoignable, et la catégorie est en défaut. Les conteneurs n'ont pas de SLO propre : le bas de page montre leur état, leur consommation et leurs logs.\n\nChoisissez une catégorie ou un conteneur en haut de page. Le SLO global est dans le tableau *SLO de l'infrastructure* ; le tableau de bord SRE (port 8090) reprend ces chiffres. Détails : `docs/slo.md`."
+      }
+    }
+  ]
+}

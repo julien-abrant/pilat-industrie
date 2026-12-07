@@ -8,7 +8,7 @@
   "refresh": "30s",
   "time": { "from": "now-7d", "to": "now" },
   "links": [
-    { "title": "SLO des conteneurs", "type": "link", "url": "/d/sre-slo-conteneurs", "icon": "dashboard", "keepTime": true }
+    { "title": "SLO par catégorie", "type": "link", "url": "/d/sre-slo-categories", "icon": "dashboard", "keepTime": true }
   ],
   "panels": [
     {
@@ -138,7 +138,7 @@
     },
     {
       "id": 10, "type": "state-timeline", "interval": "1m", "title": "Qui met l'infrastructure en défaut",
-      "description": "Les conteneurs qui ont manqué au moins une sonde ou une collecte sur la minute. Le détail par conteneur est dans le tableau « SLO des conteneurs ».",
+      "description": "Les conteneurs qui ont manqué au moins une sonde ou une collecte sur la minute. Le détail par catégorie est dans le tableau « SLO par catégorie ».",
       "gridPos": { "x": 12, "y": 18, "w": 12, "h": 9 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "legendFormat": "{{conteneur}}", "expr": "(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~\"blackbox-http|blackbox-tcp\"}[$__interval]), \"conteneur\", \"$1\", \"instance\", \"(?:https?://)?([^:/]+).*\")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~\"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter\"}[$__interval]), \"conteneur\", \"$1\", \"job\", \"(.*)\"), \"conteneur\", \"$1-exporter\", \"job\", \"(node|nginx)\"))) < 1" }],
@@ -157,7 +157,7 @@
       "gridPos": { "x": 0, "y": 27, "w": 24, "h": 5 },
       "options": {
         "mode": "markdown",
-        "content": "**L'infrastructure est un tout** : elle n'est disponible que si les **20 conteneurs répondent tous**. Un seul conteneur injoignable, et elle est en défaut. L'engagement : être disponible **99,9 % du temps sur 30 jours**, soit **43,2 minutes de défaut permises** pour toute l'infrastructure.\n\nChaque minute de défaut consomme une minute de budget. Le **burn rate** est la vitesse de consommation : 1, le budget dure le mois ; 14,4, il serait vide en 2 jours, et l'alerte part. Le détail par conteneur est dans le tableau *SLO des conteneurs* ; le tableau de bord SRE (port 8090) reprend ces chiffres en tête de page. Détails : `docs/slo.md`."
+        "content": "**L'infrastructure est un tout** : elle n'est disponible que si les **20 conteneurs répondent tous**. Un seul conteneur injoignable, et elle est en défaut. L'engagement : être disponible **99,9 % du temps sur 30 jours**, soit **43,2 minutes de défaut permises** pour toute l'infrastructure.\n\nChaque minute de défaut consomme une minute de budget. Le **burn rate** est la vitesse de consommation : 1, le budget dure le mois ; 14,4, il serait vide en 2 jours, et l'alerte part. Le détail par catégorie, avec les conteneurs et leurs logs, est dans le tableau *SLO par catégorie* ; le tableau de bord SRE (port 8090) reprend ces chiffres en tête de page. Détails : `docs/slo.md`."
       }
     }
   ]
