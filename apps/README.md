@@ -243,7 +243,7 @@ Le tableau de bord SRE maison : SLO, golden signals, disponibilité, infrastruct
 | Fichier | Rôle |
 | --- | --- |
 | `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, l'état du mode panne de demo-flask et Toxiproxy |
-| `static/index.html`, `static/style.css` | Structure de la page, thèmes clair et sombre |
+| `static/index.html`, `static/style.css` | Structure de la page, charte graphique du site et du portail |
 | `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 30 s |
 
 - **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.

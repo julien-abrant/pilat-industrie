@@ -706,6 +706,7 @@ function setGlobalStatus({ alerts, probes, slo, chaos }) {
   }
   if (chaos && level === 'good') { level = 'serious'; label = 'Test de panne en cours'; }
   const pill = $('#global-status');
+  pill.className = `status-pill ${level}`;
   const icon = pill.querySelector('.status-icon');
   icon.className = `status-icon ${level}`;
   icon.textContent = STATUS[level].icon;
@@ -748,25 +749,9 @@ function selectRange(key) {
 
 function redrawAll() { for (const draw of drawn.values()) draw(); }
 
-function initTheme() {
-  const saved = localStorage.getItem('sre-theme');
-  if (saved) document.documentElement.dataset.theme = saved;
-  $('#theme-toggle').addEventListener('click', () => {
-    const dark = document.documentElement.dataset.theme
-      ? document.documentElement.dataset.theme === 'dark'
-      : matchMedia('(prefers-color-scheme: dark)').matches;
-    const next = dark ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem('sre-theme', next);
-    redrawAll();
-  });
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redrawAll);
-}
-
 document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => selectRange(b.dataset.range)));
 let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawAll, 150); });
 setHostLinks();
-initTheme();
 selectRange(rangeKey);
 setInterval(refresh, REFRESH_MS);

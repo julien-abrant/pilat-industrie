@@ -26,7 +26,9 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
 | Alertes | Qu'est-ce qui est en cours, et quand les alertes se sont-elles déclenchées ? | Alertmanager, série `ALERTS` |
 
-En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 30 secondes. Le bouton en haut à droite bascule entre thème clair et sombre ; par défaut, la page suit le réglage du système.
+En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 30 secondes. En haut à droite, des liens mènent au portail, à Grafana et au site.
+
+La page reprend la charte graphique du site de Pilat Industries et du portail : fond crème, cartes blanches à bord beige, titres à empattement et accent cuivre. Les courbes utilisent toujours les mêmes couleurs, dans cet ordre : cuivre, bleu, framboise. Ces trois teintes ont été vérifiées pour rester distinctes, y compris pour les daltoniens. Les états (vert, jaune, orange, rouge) sont réservés aux statuts et toujours accompagnés d'une icône et d'un libellé.
 
 Chaque graphique a un lien **Tableau** qui affiche ses valeurs en clair. Au survol, une ligne verticale montre la valeur de chaque série à l'instant pointé.
 
@@ -138,7 +140,7 @@ Il est lui-même supervisé :
 | --- | --- |
 | [`apps/sre-dashboard/server.py`](../apps/sre-dashboard/server.py) | Serveur et relais : adresses des sources (variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL`), table `ROUTES` |
 | [`apps/sre-dashboard/static/index.html`](../apps/sre-dashboard/static/index.html) | Structure de la page : sections, tuiles, emplacements des graphiques |
-| [`apps/sre-dashboard/static/style.css`](../apps/sre-dashboard/static/style.css) | Couleurs (variables CSS des thèmes clair et sombre), mise en page |
+| [`apps/sre-dashboard/static/style.css`](../apps/sre-dashboard/static/style.css) | Charte Pilat (variables CSS : papier, cuivre, couleurs des séries et des états), mise en page |
 | [`apps/sre-dashboard/static/app.js`](../apps/sre-dashboard/static/app.js) | Requêtes PromQL, calculs, graphiques, actualisation |
 
 Recettes courantes, toutes dans `app.js` :

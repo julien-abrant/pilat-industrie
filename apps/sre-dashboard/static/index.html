@@ -5,26 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SRE Pilat — Fiabilité de SRV-PILAT</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23257de0'/%3E%3Cpath d='M6 20h5l3-8 4 12 3-7h5' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c07a2c'/%3E%3Cpath d='M6 20h5l3-8 4 12 3-7h5' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7"/><path d="M6 20h5l3-8 4 12 3-7h5"/></svg>
-      <div>
-        <h1>SRE Pilat</h1>
-        <p class="subtitle">Fiabilité de SRV-PILAT</p>
+    <div class="wrap topbar-inner">
+      <div class="brand">
+        <h1>SRE <span>SRV-PILAT</span></h1>
+        <p class="subtitle">Fiabilité des services de Pilat Industries</p>
       </div>
-    </div>
-    <div id="global-status" class="status-pill" role="status" aria-live="polite">
-      <span class="status-icon" aria-hidden="true">…</span><span class="status-text">Chargement</span>
-    </div>
-    <div class="topbar-right">
-      <span id="last-refresh" class="muted">—</span>
-      <button id="theme-toggle" class="ghost-btn" type="button" aria-label="Changer de thème">◐</button>
+      <div id="global-status" class="status-pill" role="status" aria-live="polite">
+        <span class="status-icon" aria-hidden="true">…</span><span class="status-text">Chargement</span>
+      </div>
+      <div class="topbar-right">
+        <nav class="links" aria-label="Autres outils">
+          <a href="http://srv-pilat.mshome.net:8000/" data-host-link="8000:/">Portail</a>
+          <a href="http://srv-pilat.mshome.net:3000/" data-host-link="3000:/">Grafana</a>
+          <a href="http://srv-pilat.mshome.net:80/" data-host-link="80:/">Site</a>
+        </nav>
+        <span id="last-refresh" class="muted">—</span>
+      </div>
     </div>
   </header>
 
+  <div class="wrap">
   <nav class="filters" aria-label="Période">
     <div class="segmented" role="radiogroup" aria-label="Période affichée">
       <button type="button" role="radio" data-range="1h">1 h</button>
@@ -120,9 +124,11 @@
     </section>
   </main>
 
-  <footer class="footer muted">
+  </div>
+
+  <footer class="wrap footer">
     Données : Prometheus, Alertmanager, demo-flask, Toxiproxy · lecture seule ·
-    documentation : docs/sre-dashboard.md
+    documentation : <code>docs/sre-dashboard.md</code>
   </footer>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
