@@ -11,7 +11,6 @@
 # Toutes les séries portent un seul label, conteneur (nom du conteneur Docker), tiré de
 # l'URL sondée ou du job de collecte par label_replace : les données historiques des
 # sondes, sans ce label, sont donc reprises telles quelles.
-# Le SLO de demo-flask (slo-demo-flask.yml) reste le SLO détaillé, mesuré par requête.
 
 groups:
   - name: slo-conteneurs

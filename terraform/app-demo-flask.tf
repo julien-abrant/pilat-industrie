@@ -17,7 +17,7 @@ module "demo_flask" {
   env = {
     TRAFFIC            = "1"      # générateur de trafic interne
     TRAFFIC_INTERVAL   = "2"      # secondes entre deux requêtes
-    TRAFFIC_ERROR_RATE = "0.0005" # part des appels sur /error (0,05 %), sous le SLO de 99,9 %
+    TRAFFIC_ERROR_RATE = "0.0005" # part des appels sur /error (0,05 %)
   }
 
   depends_on = [module.otel_collector]

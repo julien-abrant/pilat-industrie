@@ -12,7 +12,7 @@ Deux étapes, lancées par historique-simule.sh (voir docs/sre-dashboard.md) :
 
 Séries simulées : celles du tableau de bord SRE (trafic, erreurs et latence de
 demo-flask, sondes Blackbox, CPU, mémoire et disque de la VM, CPU des conteneurs),
-la série ALERTS et les séries du SLO (mêmes formules que rules/slo-demo-flask.yml).
+la série ALERTS. Les SLO des conteneurs (rules/slo-conteneurs.yml) se calculent sur les sondes.
 Le scénario d'incidents est la liste INCIDENTS ci-dessous. Bibliothèque standard seule,
 résultat reproductible (graine fixe).
 """
@@ -248,7 +248,6 @@ def generer(args):
 
     hl = etat["http_labels"]
     series_http = []   # (labels, tableau cumulé par minute ou None avant la 1re requête)
-    bons = array("d", bytes(8 * n)); totaux = array("d", bytes(8 * n))
     for i0, i1, ident in processus:
         cumul = {}   # (route, code) -> [count, sum, [buckets]]
         lignes = {}  # (route, code) -> liste de (i, count, sum, buckets)
@@ -267,9 +266,6 @@ def generer(args):
                     c[1] += nbc * moy
                     for k, le in enumerate(LE):
                         c[2][k] += nbc * f(le)
-                totaux[i] += nb
-                if route != "/error":          # /error répond 500 : jamais une bonne requête
-                    bons[i] += nb - ko
             for cle, c in cumul.items():
                 lignes.setdefault(cle, []).append((i, c[0], c[1], [round(b) for b in c[2]]))
         for (route, code), pts in lignes.items():
@@ -278,16 +274,13 @@ def generer(args):
                        http_host=hote, net_host_name=hote, http_method="GET")
             series_http.append((lab, pts))
 
-    # Sonde de demo-flask : elle compte aussi dans le SLI (une sonde par minute simulée)
+    # Sonde de demo-flask : elle subit aussi les 503 de demo-flask (une sonde par minute simulée)
     SONDE_FLASK = "http://demo-flask:5000/health"
     sonde_flask = [0.0 if SONDE_FLASK in sondes_ko[i] or (erreurs[i] and rng.random() < erreurs[i]) else 1.0
                    for i in range(n)]
-    for i in range(n):
-        totaux[i] += 1
-        bons[i] += sonde_flask[i]
 
-    # --- SLO : mêmes formules que les règles d'enregistrement ----------------------------
     def fenetre(tab, w):
+        """Somme glissante sur w minutes."""
         out, s = array("d", bytes(8 * n)), 0.0
         for i in range(n):
             s += tab[i]
@@ -295,27 +288,7 @@ def generer(args):
                 s -= tab[i - w]
             out[i] = s
         return out
-    b5, t5 = fenetre(bons, 5), fenetre(totaux, 5)
-    b60, t60 = fenetre(bons, 60), fenetre(totaux, 60)
-    b30, t30 = fenetre(bons, 43200), fenetre(totaux, 43200)
-    sli5 = [b5[i] / t5[i] if t5[i] else 1.0 for i in range(n)]
-    sli1h = [b60[i] / t60[i] if t60[i] else 1.0 for i in range(n)]
-    sli30 = [b30[i] / t30[i] if t30[i] else 1.0 for i in range(n)]
-    burn5 = [(1 - s) / (1 - OBJECTIF) for s in sli5]
-    burn1h = [(1 - s) / (1 - OBJECTIF) for s in sli1h]
-    conso = fenetre(array("d", [1 - s for s in sli5]), 43200)
-    slo = {
-        "slo:demo_flask:objectif": [OBJECTIF] * n,
-        "slo:demo_flask_budget_total:minutes": [BUDGET_TOTAL] * n,
-        "slo:demo_flask_sli:ratio_rate5m": sli5,
-        "slo:demo_flask_sli:ratio_rate1h": sli1h,
-        "slo:demo_flask_sli:ratio_rate30d": sli30,
-        "slo:demo_flask_burn_rate:5m": burn5,
-        "slo:demo_flask_burn_rate:1h": burn1h,
-        "slo:demo_flask_budget_consomme:minutes": conso,
-        "slo:demo_flask_budget_restant:minutes": [BUDGET_TOTAL - c for c in conso],
-        "slo:demo_flask_budget_restant:ratio": [(BUDGET_TOTAL - c) / BUDGET_TOTAL for c in conso],
-    }
+
 
     # --- VM : CPU, mémoire, disque -----------------------------------------------------
     bruit_c = bruit_lisse(rng, n, 0.006, 0.9)
@@ -367,7 +340,7 @@ def generer(args):
     # --- Sondes Blackbox ---------------------------------------------------------------
     series_sondes = []
     for inst, duree in etat["sondes"].items():
-        # la sonde de demo-flask subit aussi ses 503 (déjà tirée pour le SLI)
+        # la sonde de demo-flask subit aussi ses 503 (tirée plus haut)
         succes = sonde_flask if inst == SONDE_FLASK else [0.0 if inst in sondes_ko[i] else 1.0 for i in range(n)]
         bruit = bruit_lisse(rng, n, 0.22, 0.8)
         d = []
@@ -406,8 +379,6 @@ def generer(args):
     regle("MemoireFaible", lambda i: mem[i] > 0.90, 5, dict(noeud, severity="warning"))
     regle("DisquePresquePlein", lambda i: fs[i] > 0.85, 10, dict(etat["fs_labels"], severity="warning"))
     regle("FlaskTauxErreurEleve", lambda i: erreurs[i] > 0.2, 5, {"severity": "warning"})
-    regle("SLOBudgetBrule", lambda i: burn1h[i] > 14.4 and burn5[i] > 14.4, 1,
-          {"severity": "critical", "slo": "demo-flask-disponibilite"})
 
     # --- Écriture : un fichier OpenMetrics par jour (UTC) ---------------------------------
     os.makedirs(args.sortie, exist_ok=True)
@@ -434,9 +405,6 @@ def generer(args):
                     w(f"{pre_c}{int(cnt)} {ts[i]}\n")
                 for i, cnt, sm, bk in sel:
                     w(f"{pre_s}{sm:.3f} {ts[i]}\n")
-            for nom, vals in slo.items():
-                for i in range(j0, j1 + 1):
-                    w(f"{nom} {vals[i]:.9g} {ts[i]}\n")
             for lab, vals in series_cpu:
                 pre = f"node_cpu_seconds_total{{{labels_str(lab)}}} "
                 for i in range(j0, j1 + 1):
@@ -470,7 +438,8 @@ def generer(args):
 
     # Résumé du scénario
     print(f"{len(jours)} fichiers dans {args.sortie} ; {len(processus)} processus demo-flask")
-    print(f"fin : budget restant {BUDGET_TOTAL - conso[-1]:.1f} min sur {BUDGET_TOTAL:.1f}, SLI 30 j {sli30[-1] * 100:.3f} %")
+    budget = BUDGET_TOTAL - sum(1 - s for s in sonde_flask[-43200:])
+    print(f"fin : budget de disponibilité de demo-flask {budget:.1f} min sur {BUDGET_TOTAL:.1f}")
     for (i0, i1), inc in fenetres:
         print(f"  {heure[i0]:%d/%m %H:%M}  {inc['duree']:>4} min  {inc['titre']}")
     print("alertes :", sorted({a[0]['alertname'] for a in alertes if a[0]['alertstate'] == 'firing'}))

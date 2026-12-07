@@ -3,7 +3,7 @@
 Traces, métriques et logs partent en OTLP vers otel-collector (auto-instrumentation
 via `opentelemetry-instrument`). Un générateur de trafic interne alimente les
 tableaux de bord : 80 % de /, 20 % de /slow, et une part réglable de /error
-(TRAFFIC_ERROR_RATE, 0,05 % par défaut : voir le SLO dans docs/slo.md).
+(TRAFFIC_ERROR_RATE, 0,05 % par défaut).
 """
 import logging
 import os
@@ -17,7 +17,7 @@ from flask import Flask, jsonify, request
 app = Flask(__name__)
 
 # Mode panne (chaos) : pendant une durée donnée, une part des requêtes échoue en 503.
-# Sert à casser volontairement l'application pour vérifier le SLO (docs/slo.md).
+# Sert à casser volontairement l'application pour vérifier son SLO (docs/slo.md).
 chaos = {"jusqua": 0.0, "taux": 0.0}
 chaos_lock = threading.Lock()
 
@@ -85,8 +85,8 @@ def traffic():
     """Appelle l'API en boucle pour produire des traces, métriques et logs."""
     time.sleep(10)
     interval = float(os.getenv("TRAFFIC_INTERVAL", "2"))
-    # Part des appels envoyés sur /error : le « bruit de fond » d'erreurs qui consomme
-    # lentement le budget d'erreur du SLO (0,05 % par défaut, sous l'objectif de 99,9 %).
+    # Part des appels envoyés sur /error : le « bruit de fond » d'erreurs visible dans
+    # Grafana (0,05 % par défaut).
     error_rate = float(os.getenv("TRAFFIC_ERROR_RATE", "0.0005"))
     while True:
         r = random.random()

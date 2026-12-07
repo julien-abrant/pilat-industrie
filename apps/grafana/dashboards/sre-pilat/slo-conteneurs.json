@@ -152,7 +152,7 @@
       "gridPos": { "x": 0, "y": 43, "w": 24, "h": 5 },
       "options": {
         "mode": "markdown",
-        "content": "**Chaque conteneur a son propre engagement** : être joignable 99,9 % du temps sur 30 jours, soit **43,2 minutes d'indisponibilité permises**. La mesure dépend du conteneur : sonde HTTP Blackbox pour les 13 applications web, sonde TCP pour la base GLPI, réussite de la collecte Prometheus pour node-exporter, cAdvisor, nginx-exporter, OTel Collector, Alloy et Blackbox exporter.\n\ndemo-flask a en plus un SLO détaillé, mesuré requête par requête : tableau **SLO demo-flask**. Le tableau de bord SRE (port 8090) reprend ces chiffres dans sa section *Services et conteneurs*. Détails : `docs/slo.md`."
+        "content": "**Chaque conteneur a son propre engagement** : être joignable 99,9 % du temps sur 30 jours, soit **43,2 minutes d'indisponibilité permises**. La mesure dépend du conteneur : sonde HTTP Blackbox pour les 13 applications web, sonde TCP pour la base GLPI, réussite de la collecte Prometheus pour node-exporter, cAdvisor, nginx-exporter, OTel Collector, Alloy et Blackbox exporter.\n\nLe tableau de bord SRE (port 8090) reprend ces chiffres dans sa section *Services et conteneurs*. Détails : `docs/slo.md`."
       }
     }
   ]

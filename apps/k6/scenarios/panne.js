@@ -1,4 +1,4 @@
-// Panne : casse volontairement demo-flask pour vérifier le SLO (docs/slo.md).
+// Panne : casse volontairement demo-flask pour vérifier son SLO de disponibilité (docs/slo.md).
 //
 // Active le mode panne de demo-flask (POST /chaos) : pendant DUREE minutes, une part
 // TAUX de toutes les requêtes reçues (trafic interne, sondes) échoue en 503. Le volume
@@ -9,8 +9,8 @@
 //   charge panne api                         panne totale de 5 min
 //   charge panne api -e DUREE=3 -e TAUX=0.1  10 % d'échecs pendant 3 min
 //
-// Repères (SLO 99,9 %) : burn rate = TAUX x 1000. TAUX=0.02 -> 20, l'alerte part ;
-// TAUX=0.01 -> 10, sous le seuil de 14,4 : le budget fond, mais sans alerte rapide.
+// Repères (SLO 99,9 %) : les sondes échouent dans la proportion TAUX, d'où un burn rate
+// d'environ TAUX x 1000 pour demo-flask. Avec TAUX=1, l'alerte SondeHTTPEnEchec part en 2 min.
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 

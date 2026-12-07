@@ -14,7 +14,7 @@ const RANGES = {
   '7d': { seconds: 604800, step: 1800, window: '1h' },
 };
 const REFRESH_MS = 30000;
-const SLO_TARGET = 0.999;
+const SLO_TARGET = 0.999; // doit suivre slo:conteneurs:objectif (apps/prometheus/rules/slo-conteneurs.yml)
 const BURN_ALERT = 14.4;
 
 let rangeKey = RANGES[localStorage.getItem('sre-range')] ? localStorage.getItem('sre-range') : '1h';
@@ -393,136 +393,11 @@ function badge(parent, level, text) {
   return b;
 }
 
-function setTile(id, value, level, subText) {
-  const tile = document.getElementById(id);
-  tile.querySelector('.tile-value').textContent = value;
-  const sub = tile.querySelector('.tile-sub');
-  sub.replaceChildren();
-  if (level) badge(sub, level, subText); else sub.textContent = subText;
-}
-
-function burnLevel(b) {
-  if (b === null) return ['nodata', 'Pas de trafic'];
-  if (b >= BURN_ALERT) return ['critical', 'Seuil d\'alerte dépassé'];
-  if (b > 1) return ['warning', 'Plus vite que prévu'];
-  return ['good', 'Rythme soutenable'];
-}
-
 function setMeter(meter, ratio, level) {
   const fill = meter.querySelector('.meter-fill');
   fill.style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
   fill.className = `meter-fill ${level || ''}`;
   meter.setAttribute('aria-valuenow', Math.round(Math.max(0, Math.min(1, ratio)) * 100));
-}
-
-// --- Blocs du tableau de bord ------------------------------------------------------------
-async function loadSlo() {
-  const [restant, total, sli30, burn1h, burn5m] = await Promise.all([
-    prom('slo:demo_flask_budget_restant:minutes'),
-    prom('slo:demo_flask_budget_total:minutes'),
-    prom('slo:demo_flask_sli:ratio_rate30d'),
-    prom('slo:demo_flask_burn_rate:1h'),
-    prom('slo:demo_flask_burn_rate:5m'),
-  ]).then((rs) => rs.map(scalar));
-
-  // Chiffre principal : budget restant
-  const budgetTotal = total || 43.2;
-  $('#budget-value').textContent = restant === null ? '—' : num(restant, 1);
-  $('#budget-of').textContent = `min sur ${num(budgetTotal, 1)}`;
-  const ratio = restant === null ? 0 : restant / budgetTotal;
-  setMeter($('#budget-meter'), ratio, ratio <= 0 ? 'critical' : ratio < 0.25 ? 'warning' : '');
-  const note = $('#budget-note');
-  note.replaceChildren();
-  if (restant === null) {
-    note.textContent = 'Pas encore de données de SLO.';
-  } else if (restant <= 0) {
-    badge(note, 'critical', 'Budget épuisé : le SLO n\'est plus tenu sur 30 jours. Priorité à la fiabilité.');
-  } else if (burn1h !== null && burn1h > 1 && burn5m !== null && burn5m <= 1) {
-    // Incident dans l'heure, mais terminé : projeter le rythme d'une heure n'aurait plus de sens
-    note.append(`${num(Math.max(0, ratio * 100), 0)} % du budget restant. Un incident a entamé le budget dans la dernière heure ; `);
-    htmlEl('strong', null, 'la consommation est revenue à la normale', note);
-    note.append('.');
-  } else if (burn1h !== null && burn1h > 1) {
-    // À un burn rate b, on dépense b × 0,001 minute de budget par minute
-    const left = restant / (burn1h * (1 - SLO_TARGET));
-    note.append(`${num(Math.max(0, ratio * 100), 0)} % du budget restant. Au rythme de la dernière heure, il sera épuisé dans `);
-    htmlEl('strong', null, duration(left), note);
-    note.append('.');
-  } else {
-    note.append(`${num(Math.max(0, ratio * 100), 0)} % du budget restant. Au rythme de la dernière heure, `);
-    htmlEl('strong', null, 'il tient sur 30 jours', note);
-    note.append('.');
-  }
-
-  setTile('tile-sli', sli30 === null ? '—' : `${num(sli30 * 100, 3)} %`,
-    sli30 === null ? 'nodata' : sli30 >= SLO_TARGET ? 'good' : 'critical',
-    sli30 === null ? 'Pas de données' : sli30 >= SLO_TARGET ? 'Objectif 99,9 % tenu' : 'Sous l\'objectif de 99,9 %');
-  const [l1, t1] = burnLevel(burn1h);
-  setTile('tile-burn1h', burn1h === null ? '—' : `× ${num(burn1h, burn1h < 10 ? 2 : 0)}`, l1, t1);
-  const [l5, t5] = burnLevel(burn5m);
-  setTile('tile-burn5m', burn5m === null ? '—' : `× ${num(burn5m, burn5m < 10 ? 2 : 0)}`, l5, t5);
-
-  const [budgetSeries, burnSeries] = await Promise.all([
-    promRange('slo:demo_flask_budget_restant:minutes'),
-    Promise.all([promRange('slo:demo_flask_burn_rate:5m'), promRange('slo:demo_flask_burn_rate:1h')]),
-  ]);
-  lineChart($('#chart-budget'), {
-    title: 'Budget d\'erreur restant',
-    sub: 'Minutes de panne encore permises sur 30 jours · chaque incident y laisse une marche',
-    series: [{ name: 'Budget restant', color: '--series-1', points: budgetSeries[0] ? budgetSeries[0].points : [] }],
-    fmt: (v) => `${num(v, 1)} min`,
-    yMax: budgetTotal,
-  });
-  lineChart($('#chart-burn'), {
-    title: 'Burn rate',
-    sub: 'Vitesse de consommation du budget · 1 = il dure 30 jours',
-    series: [
-      { name: 'sur 5 min', color: '--series-1', points: burnSeries[0][0] ? burnSeries[0][0].points : [] },
-      { name: 'sur 1 h', color: '--series-2', points: burnSeries[1][0] ? burnSeries[1][0].points : [] },
-    ],
-    fmt: (v) => `× ${num(v, v < 10 ? 2 : 0)}`,
-    threshold: { value: BURN_ALERT, label: 'seuil d\'alerte × 14,4' },
-  });
-
-  return { burn1h, burn5m, restant };
-}
-
-async function loadGolden() {
-  const W = RANGES[rangeKey].window;
-  const sel = 'exported_job="demo-flask"';
-  const [traffic, errors, latency, cpu] = await Promise.all([
-    promRange(`sum(rate(http_server_duration_milliseconds_count{${sel}}[${W}]))`),
-    promRange(`100 * (sum(rate(http_server_duration_milliseconds_count{${sel}, http_status_code=~"5.."}[${W}])) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{${sel}}[${W}]))`),
-    promRange(`histogram_quantile(0.95, sum by (le, http_target) (rate(http_server_duration_milliseconds_bucket{${sel}, http_target=~"/|/health|/slow"}[${W}])))`),
-    promRange(`100 * sum(rate(container_cpu_usage_seconds_total{name="demo-flask"}[${W}]))`),
-  ]);
-  const one = (res) => (res[0] ? res[0].points : []);
-  lineChart($('#chart-traffic'), {
-    title: 'Trafic', sub: 'Requêtes par seconde',
-    series: [{ name: 'Trafic', color: '--series-1', points: one(traffic) }],
-    fmt: (v) => `${num(v, 2)} req/s`, height: 160,
-  });
-  lineChart($('#chart-errors'), {
-    title: 'Erreurs', sub: 'Part des réponses 5xx',
-    series: [{ name: 'Erreurs', color: '--series-1', points: one(errors) }],
-    fmt: (v) => `${num(v, v < 1 ? 2 : 1)} %`, height: 160,
-    threshold: { value: 0.1, label: 'budget 0,1 %' },
-  });
-  // Couleur fixée par route : elle suit l'entité, pas son rang
-  const ROUTES = [['/', '--series-1'], ['/health', '--series-2'], ['/slow', '--series-3']];
-  lineChart($('#chart-latency'), {
-    title: 'Latence p95', sub: 'Par route, en millisecondes',
-    series: ROUTES.map(([route, color]) => {
-      const res = latency.find((s) => s.metric.http_target === route);
-      return { name: route, color, points: res ? res.points : [] };
-    }),
-    fmt: (v) => `${num(v, v < 10 ? 1 : 0)} ms`, height: 160,
-  });
-  lineChart($('#chart-saturation'), {
-    title: 'Saturation', sub: 'CPU du conteneur, en % d\'un cœur',
-    series: [{ name: 'CPU', color: '--series-1', points: one(cpu) }],
-    fmt: (v) => `${num(v, 1)} %`, height: 160,
-  });
 }
 
 // --- Services et conteneurs : SLO de disponibilité de chacun des 20 conteneurs -------------
@@ -642,7 +517,7 @@ async function loadAvailability() {
       cell.addEventListener('pointerleave', hideTooltip);
     }
   }
-  return { total: conteneurs.length, down: down.length };
+  return { total: conteneurs.length, down: down.length, sousObjectif: sousObjectif.length };
 }
 
 async function loadInfra() {
@@ -714,9 +589,6 @@ async function loadAlerts() {
     series: [{ name: 'Alertes', color: '--series-1', points: history[0] ? history[0].points : [] }],
     fmt: (v) => `${num(v, 0)}`, stepped: true, yMax: 2,
   });
-  setTile('tile-alerts', String(alerts.length),
-    alerts.length === 0 ? 'good' : alerts.some((a) => a.labels.severity === 'critical') ? 'critical' : 'warning',
-    alerts.length === 0 ? 'Aucune' : `dont ${alerts.filter((a) => a.labels.severity === 'critical').length} critique(s)`);
   return alerts;
 }
 
@@ -745,23 +617,19 @@ async function loadChaos() {
   return parts.length > 0;
 }
 
-function setGlobalStatus({ alerts, probes, slo, chaos }) {
+function setGlobalStatus({ alerts, conteneurs, chaos }) {
   let level = 'good';
   let label = 'Tous les services sont opérationnels';
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
-  if (probes.down > 0 || critical > 0) {
+  if (conteneurs.down > 0 || critical > 0) {
     level = 'critical';
-    label = probes.down > 0 ? `Incident : ${probes.down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
-  } else if (slo.restant !== null && slo.restant <= 0) {
+    label = conteneurs.down > 0 ? `Incident : ${conteneurs.down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
+  } else if (conteneurs.sousObjectif > 0) {
     level = 'warning';
-    label = 'Budget d\'erreur épuisé';
+    label = `${conteneurs.sousObjectif} conteneur(s) sous l'objectif de 30 jours`;
   } else if (alerts.length > 0) {
     level = 'warning';
     label = `${alerts.length} alerte(s) à surveiller`;
-  } else if (slo.burn1h > 1 && slo.burn5m > 1) {
-    // Même logique que l'alerte SLOBudgetBrule : les deux fenêtres doivent brûler
-    level = 'warning';
-    label = 'Budget d\'erreur consommé trop vite';
   }
   if (chaos && level === 'good') { level = 'serious'; label = 'Test de panne en cours'; }
   const pill = $('#global-status');
@@ -780,18 +648,15 @@ async function refresh() {
   refreshing = true;
   document.body.classList.add('loading'); // les graphiques gardent leur rendu, en transparence
   const safe = (p, card, title) => p.catch((e) => { if (card) showError(card, title, e); return null; });
-  const [alerts, slo, probes, chaos] = await Promise.all([
+  const [alerts, conteneurs, chaos] = await Promise.all([
     safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
-    safe(loadSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
     safe(loadAvailability(), $('#availability'), 'Services et conteneurs'),
     safe(loadChaos(), null),
-    safe(loadGolden(), $('#chart-traffic'), 'Trafic'),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),
   ]);
   setGlobalStatus({
     alerts: alerts || [],
-    probes: probes || { down: 0 },
-    slo: slo || { burn1h: null, burn5m: null, restant: null },
+    conteneurs: conteneurs || { down: 0, sousObjectif: 0 },
     chaos: !!chaos,
   });
   $('#last-refresh').textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}`;
