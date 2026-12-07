@@ -1,4 +1,4 @@
-[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)
 
 # Installer Vagrant avec Hyper-V sous Windows 11
 
@@ -196,4 +196,4 @@ La plupart des échecs viennent des droits administrateur, d'une box non compati
 
 ---
 
-[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)

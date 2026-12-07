@@ -1,8 +1,8 @@
-**Accueil** · [Installation](docs/installation.md) · [Architecture](docs/architecture.md) · [Configuration des apps](apps/README.md) · [Terraform](terraform/README.md)
+**Accueil** · [Installation](docs/installation.md) · [Architecture](docs/architecture.md) · [Configuration des apps](apps/README.md) · [Terraform](terraform/README.md) · [Tests de charge](docs/tests-de-charge.md)
 
 # SRV-PILAT
 
-VM Debian 12 sur Hyper-V, créée par Vagrant, qui fait tourner 18 conteneurs Docker déployés par Terraform : le site de Pilat Industries, un portail, une API de démo, une pile d'observabilité (Prometheus, Grafana, Loki, Tempo, Alertmanager, Uptime Kuma…) et GLPI.
+VM Debian 12 sur Hyper-V, créée par Vagrant, qui fait tourner 19 conteneurs Docker déployés par Terraform : le site de Pilat Industries, un portail, une API de démo, Toxiproxy pour les tests de charge et de pannes, une pile d'observabilité (Prometheus, Grafana, Loki, Tempo, Alertmanager, Uptime Kuma…) et GLPI.
 
 ![Architecture d'ensemble](docs/images/architecture.png)
 
@@ -11,9 +11,10 @@ VM Debian 12 sur Hyper-V, créée par Vagrant, qui fait tourner 18 conteneurs Do
 | Document | Pour quoi faire |
 | --- | --- |
 | [Installation](docs/installation.md) | Préparer le poste : Hyper-V, Vagrant, réseau, commandes Vagrant, dépannage |
-| [Architecture](docs/architecture.md) | Comprendre l'ensemble : VM, déploiement Terraform, catalogue des 18 conteneurs, flux d'observabilité, comptes, exploitation |
+| [Architecture](docs/architecture.md) | Comprendre l'ensemble : VM, déploiement Terraform, catalogue des 19 conteneurs, flux d'observabilité, comptes, exploitation |
 | [Configuration des apps](apps/README.md) | Configurer chaque outil : fichiers, réglages, validation |
 | [Terraform](terraform/README.md) | Arborescence Terraform, module `service`, commandes `tf` |
+| [Tests de charge](docs/tests-de-charge.md) | Lancer à la main des tests de charge, de stress et de pannes (k6, Toxiproxy), lire les résultats |
 
 ## Démarrage rapide
 

@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)
 
 # SRV-PILAT — Architecture
 
@@ -14,7 +14,7 @@
 
 ## Vue d'ensemble
 
-SRV-PILAT est une VM Debian 12 sur Hyper-V qui fait tourner 18 conteneurs Docker, tous déployés par Terraform depuis la VM elle-même. Elle porte le site vitrine de Pilat Industries, un portail, une API de démonstration, une pile d'observabilité complète (métriques, logs, traces, alertes) et GLPI.
+SRV-PILAT est une VM Debian 12 sur Hyper-V qui fait tourner 19 conteneurs Docker, tous déployés par Terraform depuis la VM elle-même. Elle porte le site vitrine de Pilat Industries, un portail, une API de démonstration, une pile d'observabilité complète (métriques, logs, traces, alertes), GLPI, et Toxiproxy avec k6 pour les [tests de charge et de pannes](tests-de-charge.md).
 
 La chaîne compte cinq couches, chacune gérée par un seul outil :
 
@@ -28,7 +28,9 @@ La chaîne compte cinq couches, chacune gérée par un seul outil :
 
 Tout le code source vit sur le PC dans `C:\Users\Julien\Vagrant`. La VM n'en garde qu'une copie : ce qui est modifié directement dans la VM est écrasé au déploiement suivant.
 
-![Architecture d'ensemble : PC, VM, Terraform, 18 conteneurs](images/architecture.png)
+![Architecture d'ensemble : PC, VM, Terraform, conteneurs](images/architecture.png)
+
+Le schéma ne montre pas `toxiproxy`, ajouté ensuite : il se branche sur `pilat-apps` devant `pilat-web`, `demo-flask`, `glpi` et `grafana` (voir [Tests de charge](tests-de-charge.md#principe)).
 
 Le PC crée la VM (Vagrant) et lui copie le code ; dans la VM, Terraform crée les conteneurs, que le navigateur atteint chacun sur son port.
 
@@ -92,7 +94,7 @@ Terraform tourne dans la VM, sous l'utilisateur `vagrant`, et pilote Docker par 
 | `variables.tf` | `apps_root`, `public_host`, `admin_username`, `admin_password` |
 | `network.tf` | Réseau Docker `pilat-apps` |
 | `images.tf` | Toutes les versions d'images, en un seul endroit |
-| `app-<nom>.tf` | Une application (17 fichiers, 18 conteneurs) |
+| `app-<nom>.tf` | Une application (19 fichiers, 19 conteneurs ; `app-k6.tf` ne fait que télécharger l'image de k6) |
 | `outputs.tf` | Sorties `urls`, `ports`, `admin_username`, `glpi_db_password` |
 | `modules/service/` | Le module commun à toutes les applications |
 
@@ -110,14 +112,14 @@ Depuis la VM (`vagrant ssh`), l'alias `tf` équivaut à `terraform -chdir=/opt/p
 
 ## Catalogue des applications
 
-Les 18 conteneurs sont rangés en cinq catégories, celles qu'affiche le portail. Les ports sont ceux publiés sur la VM ; entre conteneurs, chacun se joint par son nom sur `pilat-apps`. La colonne Configuration renvoie à la section de chaque outil dans le [guide de configuration](../apps/README.md).
+Les 19 conteneurs sont rangés en six catégories, celles qu'affiche le portail. Les ports sont ceux publiés sur la VM ; entre conteneurs, chacun se joint par son nom sur `pilat-apps`. La colonne Configuration renvoie à la section de chaque outil dans le [guide de configuration](../apps/README.md).
 
 | Conteneur | Catégorie | Rôle | Port VM | Image | Configuration |
 | --- | --- | --- | --- | --- | --- |
 | `pilat-web` | Applications | Site vitrine de Pilat Industries, plus `stub_status` sur 8080 interne | 80 | nginx 1.27-alpine | [`apps/site-pilat/`](../apps/site-pilat/) |
 | `portail` | Applications | Liste en direct des outils, lue dans les labels Docker | 8000 | python 3.12-alpine | [`apps/portail/`](../apps/portail/) |
 | `demo-flask` | Applications | API de démo instrumentée OpenTelemetry | 5000 | construite sur place | [`apps/demo-flask/`](../apps/demo-flask/) |
-| `prometheus` | Supervision | Métriques, 12 jobs de collecte, 7 règles d'alerte | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
+| `prometheus` | Supervision | Métriques, 13 jobs de collecte, réception remote write (Tempo, k6), 7 règles d'alerte | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
 | `alertmanager` | Supervision | Routage des alertes vers Mailpit | 9093 | v0.35.1 | [`apps/alertmanager/`](../apps/alertmanager/) |
 | `grafana` | Supervision | Tableaux de bord, logs et traces | 3000 | 13.2.7 | [`apps/grafana/`](../apps/grafana/) |
 | `mailpit` | Supervision | Boîte mail de test | 8025, SMTP 1025 | v1.34.1 | variables `MP_*` |
@@ -132,6 +134,7 @@ Les 18 conteneurs sont rangés en cinq catégories, celles qu'affiche le portail
 | `tempo` | Stockage | Stockage des traces, métriques de spans | 3200 | 2.10.10 | [`apps/tempo/`](../apps/tempo/) |
 | `glpi` | Outils IT | Gestion de parc et helpdesk | 8080 | 11.0.14 | [`apps/glpi/`](../apps/glpi/), interface GLPI |
 | `glpi-db` | Outils IT | Base MariaDB de GLPI | aucun | MariaDB 11.8.10 | variables `MARIADB_*` |
+| `toxiproxy` | Tests | Proxys d'injection de pannes devant le site, demo-flask, GLPI et Grafana ; k6 (commande `charge`) passe par eux | API 8474, proxys 18080, 15000, 18090, 13000 | 2.13.0 | [`apps/toxiproxy/`](../apps/toxiproxy/), [`apps/k6/`](../apps/k6/) |
 
 ## Flux d'observabilité
 
@@ -143,14 +146,14 @@ Deux liens ne sont pas tracés : Prometheus lit aussi les métriques de demo-fla
 
 | Signal | Chemin | Configuration |
 | --- | --- | --- |
-| Métriques | Exporters et OTel Collector → Prometheus (12 jobs, collecte par interrogation) | [`apps/prometheus/prometheus.yml`](../apps/prometheus/prometheus.yml) |
+| Métriques | Exporters et OTel Collector → Prometheus (13 jobs, collecte par interrogation ; Tempo et k6 écrivent en remote write) | [`apps/prometheus/prometheus.yml`](../apps/prometheus/prometheus.yml) |
 | Logs | Alloy lit les logs Docker ; demo-flask envoie les siens en OTLP → Loki | [`apps/alloy/config.alloy`](../apps/alloy/config.alloy), [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml) |
 | Traces | demo-flask → OTel Collector → Tempo | [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml), [`apps/tempo/tempo.yaml`](../apps/tempo/tempo.yaml) |
 | Alertes | Prometheus → Alertmanager → Mailpit (SMTP `mailpit:1025`) | [`apps/prometheus/rules/alerts.yml`](../apps/prometheus/rules/alerts.yml), [`apps/alertmanager/alertmanager.yml`](../apps/alertmanager/alertmanager.yml) |
 
 Les 7 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve`.
 
-Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure » et « Applications » sont dans le dossier SRV-PILAT.
+Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT.
 
 ## Comptes et Uptime Kuma
 
@@ -168,7 +171,7 @@ Les mots de passe de MariaDB (root et `glpi`) restent générés aléatoirement 
 
 Uptime Kuma n'a ni API REST ni provider Terraform officiel. Sa configuration est donc décrite dans [`apps/uptime-kuma/monitors.yaml`](../apps/uptime-kuma/monitors.yaml) et appliquée par [`sync.py`](../apps/uptime-kuma/sync.py), qui parle l'API Socket.IO de l'interface web. Le script tourne dans un conteneur Python jetable sur `pilat-apps`.
 
-- **Contenu** : une notification « Mailpit (SMTP) » vers `dsi@pilat.local`, 5 groupes et 19 sondes (HTTP, mot-clé ou port TCP), une par outil, plus les ports SMTP, OTLP gRPC et MariaDB.
+- **Contenu** : une notification « Mailpit (SMTP) » vers `dsi@pilat.local`, 6 groupes et 20 sondes (HTTP, mot-clé ou port TCP), une par outil, plus les ports SMTP, OTLP gRPC et MariaDB.
 - **Idempotent** : il crée ce qui manque, corrige ce qui diffère du fichier et laisse le reste. Les sondes qu'il gère portent `[kuma-sync]` dans leur description ; `--prune` supprime celles qui ne sont plus dans le fichier.
 - **Groupes** : un groupe neuf est créé en pause puis démarré une fois ses sondes ajoutées, pour ne jamais passer par l'état « Group empty ».
 - **À la demande** : la commande `kuma-sync` dans la VM fait la même chose et demande l'identifiant et le mot de passe.
@@ -190,6 +193,8 @@ Toute modification se fait sur le PC, puis se déploie : Terraform ne recrée qu
 | Voir ce qui changerait | `tf plan` | VM |
 | Lister les URL | `tf output urls` | VM |
 | Appliquer les sondes Kuma | `kuma-sync` (`--prune` pour nettoyer) | VM |
+| Lancer un test de charge | `charge <scénario> [cible]` (voir [Tests de charge](tests-de-charge.md)) | VM |
+| Injecter / retirer des pannes | `toxi toxic add …` / `toxi reset` | VM |
 | Logs d'un outil | `docker logs -f <conteneur>` | VM |
 
 Les autres commandes Vagrant (snapshots, boxes, état global) sont dans le [guide d'installation](installation.md#étape-5--commandes-du-quotidien).
@@ -222,4 +227,4 @@ Les données vivent dans des volumes Docker nommés `<conteneur>-data` (Grafana,
 
 ---
 
-[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md)
+[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)
