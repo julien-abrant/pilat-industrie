@@ -1,0 +1,199 @@
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · **SLO**
+
+# SRV-PILAT — SLO de demo-flask
+
+Ce guide présente l'engagement de disponibilité (SLO) de l'API demo-flask : comment il se mesure, comment le lire dans Grafana, comment il alerte, et comment le vérifier en cassant volontairement l'application.
+
+## Sommaire
+
+- [En une minute (pour un non-technicien)](#en-une-minute-pour-un-non-technicien)
+- [Vocabulaire](#vocabulaire)
+- [Le SLO de demo-flask](#le-slo-de-demo-flask)
+- [Les requêtes PromQL](#les-requêtes-promql)
+- [L'alerte à deux fenêtres](#lalerte-à-deux-fenêtres)
+- [Le tableau de bord](#le-tableau-de-bord)
+- [Vérifier : casser l'application volontairement](#vérifier--casser-lapplication-volontairement)
+- [Modifier le SLO](#modifier-le-slo)
+- [Fichiers](#fichiers)
+
+## En une minute (pour un non-technicien)
+
+- **L'engagement** : sur 1 000 demandes faites à l'application, au moins 999 doivent aboutir. On mesure cela sur les 30 derniers jours.
+- **Le budget d'erreur**, c'est la marge qu'on s'autorise : 1 échec sur 1 000. Ramené au temps, c'est l'équivalent de **43 minutes de panne complète par mois**.
+- Ce budget se **dépense** : une panne, une mise en production ratée ou un bug en consomment une partie. Tant qu'il en reste, l'équipe peut prendre des risques (nouvelles versions, maintenance). Quand il est épuisé, la priorité passe à la fiabilité, avant les nouveautés.
+- Le **burn rate** est la vitesse de dépense. À 1, le budget dure exactement le mois. À 14,4, il serait vide en 2 jours. C'est ce seuil qui déclenche l'alerte.
+
+L'idée centrale : viser 100 % est impossible et coûte très cher. On décide plutôt d'un niveau « assez bon » pour les utilisateurs, et on gère l'écart comme un budget.
+
+## Vocabulaire
+
+| Terme | Définition | Pour demo-flask |
+| --- | --- | --- |
+| **SLI** (indicateur) | Une mesure du service vu par l'utilisateur, exprimée en ratio | Part des requêtes HTTP sans erreur serveur (statut différent de 5xx) |
+| **SLO** (objectif) | La valeur cible du SLI, sur une période | 99,9 % sur 30 jours glissants |
+| **Budget d'erreur** | 1 − SLO : la part d'échecs tolérée | 0,1 %, soit 43,2 min sur 30 jours (0,001 × 43 200 min) |
+| **Burn rate** | Taux d'erreurs observé ÷ taux autorisé | 1 = rythme normal ; 14,4 = 2 % du budget mensuel en 1 h |
+
+Pourquoi les **5xx seulement** : une erreur 5xx est la faute du service. Un 404 ou un 400 vient d'une demande incorrecte du client et ne compte pas contre l'engagement.
+
+## Le SLO de demo-flask
+
+**Source** : le compteur `http_server_duration_milliseconds_count`. L'instrumentation OpenTelemetry de Flask le produit pour chaque requête, avec son code HTTP (`http_status_code`). Le compteur passe par otel-collector, puis Prometheus le lit ([flux d'observabilité](architecture.md#flux-dobservabilité)).
+
+**Trafic** : le générateur interne de demo-flask appelle l'API toutes les 2 s. 80 % des appels vont sur `/`, 20 % sur `/slow`, et **0,05 %** sur `/error` (variable `TRAFFIC_ERROR_RATE` dans [terraform/app-demo-flask.tf](../terraform/app-demo-flask.tf)). Ce bruit de fond fait tourner le service autour de 99,95 % : il tient le SLO tout en consommant un peu de budget, comme un vrai service. Les sondes de Blackbox et d'Uptime Kuma sur `/health` comptent aussi.
+
+**Fenêtre de 30 jours** : la rétention de Prometheus est de 30 jours, pour couvrir toute la fenêtre. Sur une VM neuve, la fenêtre ne contient que les données depuis la création : le SLI sur 30 jours porte alors sur cette période plus courte. Juste après un test de panne, il peut donc passer sous 99,9 % alors que le budget reste largement positif. Une panne de 5 minutes pèse lourd sur 2 heures d'historique, et peu sur un mois. Le budget en minutes, lui, ne dépend pas de la durée d'historique (voir [plus bas](#les-requêtes-promql)).
+
+## Les requêtes PromQL
+
+Elles sont précalculées par des **règles d'enregistrement** dans [apps/prometheus/rules/slo-demo-flask.yml](../apps/prometheus/rules/slo-demo-flask.yml). Le tableau de bord et l'alerte utilisent ces noms courts.
+
+**SLI sur une fenêtre** (ici 1 h ; mêmes règles en 5 min et 30 j) :
+
+```promql
+# slo:demo_flask_sli:ratio_rate1h
+sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h]))
+  / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h]))
+```
+
+**Burn rate sur 1 h** : la part d'erreurs observée, divisée par la part autorisée.
+
+```promql
+# slo:demo_flask_burn_rate:1h
+(1 - slo:demo_flask_sli:ratio_rate1h) / (1 - scalar(slo:demo_flask:objectif))
+```
+
+Sans les règles d'enregistrement, la même requête en une ligne :
+
+```promql
+(1 - (sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h]))
+      / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h])))) / 0.001
+```
+
+**Budget en minutes** : on compte les minutes de panne totale équivalentes. Chaque minute des 30 derniers jours coûte sa part de requêtes en échec : une minute à 100 % d'échecs coûte 1 minute de budget, une minute à 2 % en coûte 0,02.
+
+```promql
+# slo:demo_flask_budget_total:minutes : 0,001 × 43 200 min = 43,2 min
+(1 - slo:demo_flask:objectif) * 43200
+
+# slo:demo_flask_budget_consomme:minutes
+# somme, minute par minute sur 30 jours, de la part de requêtes en échec
+# (« >= 0 » écarte les minutes sans aucune requête, où le SLI vaut NaN)
+sum_over_time(((1 - slo:demo_flask_sli:ratio_rate5m) >= 0)[30d:1m]) or vector(0)
+
+# slo:demo_flask_budget_restant:minutes
+slo:demo_flask_budget_total:minutes - slo:demo_flask_budget_consomme:minutes
+```
+
+Exemple : une panne totale de 3 minutes coûte 3 minutes, et il reste 43,2 − 3 = **40,2 minutes**. Le bruit de fond de 0,05 % d'erreurs coûte environ 0,7 minute par jour : sans incident, le service finit le mois avec la moitié de son budget. Une valeur négative signifie que le SLO n'est plus tenu sur la période.
+
+`[30d:1m]` est une sous-requête : elle évalue le SLI sur 5 min toutes les minutes, sur 30 jours. Comme chaque minute en échec pèse 1/5 dans cinq moyennes successives, la somme retrouve bien sa durée. Ce calcul ne porte que sur les données réellement présentes : il reste juste quand l'historique fait moins de 30 jours, par exemple sur une VM neuve. Ce n'est pas le cas de formules à base de `rate(…[30d])` ou de `(SLI 30 j − objectif) × 43 200` : elles supposent 30 jours de données complets et, avec quelques heures d'historique, affichent des milliers de minutes négatives pour un seul incident.
+
+L'objectif lui-même est une règle (`slo:demo_flask:objectif = 0.999`). C'est la seule valeur à changer pour viser un autre SLO.
+
+## L'alerte à deux fenêtres
+
+```yaml
+- alert: SLOBudgetBrule
+  expr: slo:demo_flask_burn_rate:1h > 14.4 and slo:demo_flask_burn_rate:5m > 14.4
+  for: 1m
+  labels:
+    severity: critical
+```
+
+- **14,4** : à ce rythme, on dépense 2 % du budget mensuel en une heure (14,4 × 1 h ÷ 720 h = 2 %). Le budget serait épuisé en un peu plus de 2 jours : il faut agir tout de suite.
+- **Fenêtre de 1 h** : la consommation est forte et dure. Un pic isolé de quelques secondes ne déclenche rien.
+- **Fenêtre de 5 min** : la consommation est encore en cours. Sans elle, l'alerte resterait active près d'une heure après la réparation, le temps que la moyenne sur 1 h redescende.
+- **Le chemin** : la règle vit dans **Prometheus**, qui l'évalue toutes les 30 s. **Alertmanager** reçoit l'alerte et l'envoie par mail à `dsi@pilat.local`, visible dans **Mailpit** (<http://srv-pilat.mshome.net:8025>). La consigne parle de « règle Alertmanager » : en pratique, Alertmanager ne fait qu'acheminer et regrouper ([configuration](../apps/README.md#alertmanager-port-9093)).
+
+Cette méthode est celle du chapitre « Alerting on SLOs » du *SRE Workbook* de Google (multiwindow, multi-burn-rate).
+
+## Le tableau de bord
+
+Grafana, dossier **SRE Pilat**, tableau **SLO demo-flask** : <http://srv-pilat.mshome.net:3000/d/sre-slo-demo-flask>
+
+| Panneau | Ce qu'il montre | Couleurs |
+| --- | --- | --- |
+| SLO cible | L'engagement : 99,9 % | — |
+| SLI actuel (30 jours) | Le taux de succès réel sur la fenêtre du SLO | Vert si ≥ 99,9 %, rouge sinon |
+| Burn rate (1 h) | La vitesse de dépense du budget sur l'heure écoulée | Vert < 1, orange ≥ 1, rouge ≥ 14,4 |
+| Budget d'erreur restant | Les minutes de panne encore permises sur 30 jours | Vert > 10,8 min (25 %), orange, rouge < 0 |
+| SLI face à l'objectif | Le SLI sur 5 min, 1 h et 30 j, avec la ligne de l'objectif | — |
+| Burn rate | Le burn rate sur 5 min et 1 h, avec la zone d'alerte au-dessus de 14,4 | — |
+| Budget d'erreur restant | Son évolution : chaque incident y laisse une marche | — |
+| Comment lire ce tableau de bord | Le résumé pour un non-technicien | — |
+
+Le dossier SRE Pilat vient d'un second fournisseur de tableaux de bord dans Grafana ([configuration](../apps/README.md#grafana-port-3000)).
+
+## Vérifier : casser l'application volontairement
+
+Depuis la VM (`vagrant ssh`) :
+
+1. Ouvrez le tableau de bord **SLO demo-flask**, puis Mailpit dans un autre onglet.
+2. Lancez la panne :
+
+   ```bash
+   charge panne api
+   ```
+
+   Le scénario active le **mode panne** de demo-flask (`POST /chaos`). Pendant 5 minutes, toutes les requêtes que demo-flask reçoit échouent en 503 : son trafic interne, mais aussi les sondes de Blackbox et d'Uptime Kuma. Le volume de trafic ne change pas : c'est une vraie panne, pas une surcharge. Le terminal affiche l'état de `/health` toutes les 15 s, et la panne s'arrête à la fin, ou sur Ctrl+C.
+
+3. Observez. Voici les délais mesurés sur SRV-PILAT avec `charge panne api` (panne totale de 5 min) :
+
+   | Après le début | Ce qui se passe |
+   | --- | --- |
+   | 0 à 2 min | Rien encore : demo-flask exporte ses métriques toutes les 60 s, et Prometheus a besoin de deux points pour voir une hausse |
+   | 2 min | Le SLI sur 5 min chute, le burn rate dépasse 14,4 sur 5 min et sur 1 h : l'alerte passe en attente (*pending*) dans Prometheus (<http://srv-pilat.mshome.net:9090/alerts>) |
+   | 3 min 30 | Après `for: 1m`, l'alerte passe en *firing* |
+   | 3 min 40 | Le mail « [FIRING:1] SLOBudgetBrule » arrive dans Mailpit (après les 30 s de `group_wait` d'Alertmanager) |
+   | 4 à 5 min | Le SLI sur 5 min tombe sous 10 %, le burn rate atteint environ 1 000 |
+   | Fin de la panne + 6 min | Le burn rate sur 5 min retombe à 0 : l'alerte se résout, alors que le burn rate sur 1 h reste élevé (c'est le rôle de la fenêtre courte) |
+   | + 2 à 5 min | Mailpit reçoit le mail « [RESOLVED] », au `group_interval` suivant d'Alertmanager (mesuré : 2 min 40) |
+
+   Résultat : **5,07 minutes de budget consommées** sur 43,2, soit **38,1 minutes restantes** (88 %).
+
+4. Le budget consommé ne revient pas : il ne se « rembourse » qu'en sortant de la fenêtre de 30 jours. Ce coût réel d'un incident est tout l'intérêt du budget.
+
+Le temps de réaction (environ 4 minutes de la panne au mail) additionne quatre délais : l'export OpenTelemetry (60 s), la collecte par Prometheus (15 s), l'évaluation des règles (30 s) et `for: 1m`. Pour une alerte plus rapide, il faudrait raccourcir l'export, en ajoutant `OTEL_METRIC_EXPORT_INTERVAL` (en millisecondes, 60 000 par défaut) au [Dockerfile de demo-flask](../apps/demo-flask/Dockerfile).
+
+**Faire varier la panne** : `DUREE` (en minutes) et `TAUX` (part des requêtes en échec) se passent avec `-e`.
+
+| Commande | Burn rate attendu | Effet |
+| --- | --- | --- |
+| `charge panne api` | environ 1 000 | Panne totale de 5 min : alerte, et environ 5 min de budget consommées |
+| `charge panne api -e DUREE=10 -e TAUX=0.02` | environ 20 | Panne partielle : au-dessus de 14,4, l'alerte part |
+| `charge panne api -e DUREE=10 -e TAUX=0.01` | environ 10 | Sous le seuil : le budget fond, mais sans alerte rapide |
+
+Le burn rate vaut environ `TAUX × 1 000` (taux d'échec ÷ 0,1 %). Le dernier cas montre pourquoi le *SRE Workbook* ajoute une alerte plus lente pour ces dégradations modérées (voir [Modifier le SLO](#modifier-le-slo)).
+
+Le mode panne se pilote aussi directement : `curl http://localhost:5000/chaos` donne son état, `curl -X POST "http://localhost:5000/chaos?minutes=2&taux=0.5"` le déclenche, `curl -X POST "http://localhost:5000/chaos?minutes=0"` l'arrête. Le scénario est dans [apps/k6/scenarios/panne.js](../apps/k6/scenarios/panne.js), et le [guide des tests de charge](tests-de-charge.md) détaille la commande `charge`.
+
+Avec `TAUX=1`, `/health` échoue aussi : l'alerte `SondeHTTPEnEchec` de Prometheus et la sonde demo-flask d'Uptime Kuma se déclenchent en plus. C'est normal : l'application est réellement indisponible.
+
+Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client, donc demo-flask ne renvoie pas de 5xx et le SLI ne bouge pas. Pour mesurer une indisponibilité réseau, il faudrait un SLI côté client, par exemple la sonde Blackbox (`probe_success`).
+
+## Modifier le SLO
+
+| Changement | Où |
+| --- | --- |
+| Objectif (ex. 99,5 %) | `slo:demo_flask:objectif` dans [slo-demo-flask.yml](../apps/prometheus/rules/slo-demo-flask.yml) ; adapter aussi le seuil vert du panneau « SLI actuel » |
+| Seuils d'alerte | Règle `SLOBudgetBrule` (14,4 sur 1 h et 5 min). Le *SRE Workbook* ajoute souvent une alerte plus lente : burn rate > 6 sur 6 h et 30 min |
+| Bruit de fond d'erreurs | `TRAFFIC_ERROR_RATE` dans [terraform/app-demo-flask.tf](../terraform/app-demo-flask.tf) (0,0005 = 0,05 %) |
+| Fenêtre de 30 jours | Règles `ratio_rate30d` et budget (`[30d]`, 43 200 = minutes en 30 jours), rétention `--storage.tsdb.retention.time` dans [app-prometheus.tf](../terraform/app-prometheus.tf) |
+
+Puis redéployez ([méthode](architecture.md#modifier-une-application)). Prometheus et Grafana sont recréés avec leur nouvelle configuration, sans perdre leurs données.
+
+## Fichiers
+
+| Fichier | Rôle |
+| --- | --- |
+| [apps/prometheus/rules/slo-demo-flask.yml](../apps/prometheus/rules/slo-demo-flask.yml) | Objectif, SLI, burn rate, budget, alerte |
+| [apps/grafana/dashboards/sre-pilat/slo-demo-flask.json](../apps/grafana/dashboards/sre-pilat/slo-demo-flask.json) | Tableau de bord « SLO demo-flask » |
+| [apps/grafana/provisioning/dashboards/dashboards.yaml](../apps/grafana/provisioning/dashboards/dashboards.yaml) | Dossiers SRV-PILAT et SRE Pilat |
+| [apps/demo-flask/app.py](../apps/demo-flask/app.py) | Générateur de trafic (`TRAFFIC_ERROR_RATE`) et mode panne (`/chaos`) |
+| [apps/k6/scenarios/panne.js](../apps/k6/scenarios/panne.js) | Scénario qui active le mode panne : `charge panne api` |
+| [terraform/app-prometheus.tf](../terraform/app-prometheus.tf) | Rétention de 30 jours |
+
+---
+
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · **SLO**

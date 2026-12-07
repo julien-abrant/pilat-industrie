@@ -4,7 +4,7 @@
 #
 #   charge <scénario> [cible] [options k6...]
 #
-#   scénarios : fumee, charge, stress, pic, endurance
+#   scénarios : fumee, charge, stress, pic, endurance, panne (api : mode panne de demo-flask)
 #   cibles    : site (défaut), api, glpi, grafana
 #
 #   charge fumee                      1 utilisateur, 30 s, sur le site

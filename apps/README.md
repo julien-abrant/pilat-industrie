@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)
 
 # Configurer les applications de SRV-PILAT
 
@@ -101,8 +101,8 @@ web_path    = "/login"        # chemin ouvert, "/" par défaut
 
 | Réglage | Où |
 | --- | --- |
-| Générateur de trafic : `TRAFFIC` (`1` actif, `0` coupé), `TRAFFIC_INTERVAL` (secondes) | `env` dans `terraform/app-demo-flask.tf` |
-| Routes, proportions de `/`, `/slow` et `/error` | `apps/demo-flask/app.py` |
+| Générateur de trafic : `TRAFFIC` (`1` actif, `0` coupé), `TRAFFIC_INTERVAL` (secondes), `TRAFFIC_ERROR_RATE` (part des appels sur `/error`, 0,05 % ; voir le [SLO](../docs/slo.md)) | `env` dans `terraform/app-demo-flask.tf` |
+| Routes, proportions de `/` et `/slow`, mode panne `/chaos` (`POST ?minutes=5&taux=1`, voir le [SLO](../docs/slo.md#vérifier--casser-lapplication-volontairement)) | `apps/demo-flask/app.py` |
 | Destination OpenTelemetry, nom du service (`OTEL_*`) | `ENV` dans `apps/demo-flask/Dockerfile` |
 | Dépendances Python | `apps/demo-flask/requirements.txt` |
 
@@ -118,8 +118,8 @@ web_path    = "/login"        # chemin ouvert, "/" par défaut
 | Fichier | Rôle |
 | --- | --- |
 | `apps/prometheus/prometheus.yml` | Intervalle de collecte, cibles (`scrape_configs`), sondes blackbox, lien vers Alertmanager |
-| `apps/prometheus/rules/*.yml` | Règles d'alerte (tout fichier `.yml` de ce dossier est chargé) |
-| `terraform/app-prometheus.tf` | Rétention (`--storage.tsdb.retention.time=15d`) et autres options de lancement |
+| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-demo-flask.yml` pour le [SLO de demo-flask](../docs/slo.md) |
+| `terraform/app-prometheus.tf` | Rétention (`--storage.tsdb.retention.time=30d`, la fenêtre du SLO) et autres options de lancement |
 
 **Ajouter une cible** (une app qui expose `/metrics`) :
 
@@ -184,12 +184,13 @@ Fichier : `apps/alertmanager/alertmanager.yml`.
 | Fichier | Rôle |
 | --- | --- |
 | `apps/grafana/provisioning/datasources/datasources.yaml` | Sources Prometheus, Loki, Tempo, Alertmanager et leurs liens (log → trace, trace → logs, carte des services) |
-| `apps/grafana/provisioning/dashboards/dashboards.yaml` | Dossier `SRV-PILAT` et chargement des tableaux de bord |
-| `apps/grafana/dashboards/*.json` | Les tableaux de bord eux-mêmes |
+| `apps/grafana/provisioning/dashboards/dashboards.yaml` | Dossiers `SRV-PILAT` et `SRE Pilat` (un fournisseur par sous-dossier de `dashboards/`) |
+| `apps/grafana/dashboards/srv-pilat/*.json` | Tableaux de bord du dossier SRV-PILAT (Infrastructure, Applications, Tests de charge) |
+| `apps/grafana/dashboards/sre-pilat/*.json` | Tableaux de bord du dossier SRE Pilat (SLO demo-flask) |
 | `terraform/app-grafana.tf` | Variables `GF_*` : langue, SMTP, compte admin (variables `admin_*`) |
 
-- **Modifier un tableau de bord** : les tableaux provisionnés sont en lecture seule (`allowUiUpdates: false`). Modifiez-le dans l'interface, puis faites **Exporter > Exporter en JSON**. Remplacez le fichier dans `apps/grafana/dashboards/` en gardant le même `uid`, puis redéployez.
-- **Ajouter un tableau de bord** : déposez son JSON dans `apps/grafana/dashboards/`. Utilisez les `uid` de sources `prometheus`, `loki`, `tempo`.
+- **Modifier un tableau de bord** : les tableaux provisionnés sont en lecture seule (`allowUiUpdates: false`). Modifiez-le dans l'interface, puis faites **Exporter > Exporter en JSON**. Remplacez le fichier dans `apps/grafana/dashboards/<dossier>/` en gardant le même `uid`, puis redéployez.
+- **Ajouter un tableau de bord** : déposez son JSON dans `apps/grafana/dashboards/srv-pilat/` ou `sre-pilat/` ; un nouveau dossier Grafana demande un sous-dossier et un fournisseur de plus dans `provisioning/dashboards/dashboards.yaml`. Utilisez les `uid` de sources `prometheus`, `loki`, `tempo`.
 - **Toute autre option Grafana** : ajoutez `GF_<SECTION>_<CLÉ>` dans `env` (par exemple `GF_AUTH_ANONYMOUS_ENABLED = "true"`).
 - **Compte admin** : `GF_SECURITY_ADMIN_*` ne compte qu'au premier démarrage, donc Terraform réapplique en plus le mot de passe (`terraform_data.grafana_admin`) quand `admin_password` change. L'identifiant, lui, reste celui du premier démarrage.
 
@@ -442,7 +443,7 @@ k6 n'a pas de conteneur permanent : `charge` lance un conteneur jetable sur `pil
 | `terraform/app-k6.tf` | Télécharge l'image (version dans `images.tf`) et la marque `pilat/k6:current` |
 | `apps/k6/charge.sh` | Commande `charge` de la VM (installée dans `/usr/local/bin`) |
 | `apps/k6/lib/cibles.js` | Cibles (proxy et accès direct), pages visitées, seuils de réussite |
-| `apps/k6/scenarios/*.js` | Un fichier par scénario : profil de charge (`stages`) |
+| `apps/k6/scenarios/*.js` | Un fichier par scénario : profil de charge (`stages`) ; `panne.js` active le mode panne de demo-flask pour tester le [SLO](../docs/slo.md) |
 
 **Réglages courants** :
 
@@ -453,7 +454,7 @@ k6 n'a pas de conteneur permanent : `charge` lance un conteneur jetable sur `pil
 | Changer un profil (paliers, durées) | `stages` du scénario |
 | Statistiques envoyées à Prometheus | `K6_PROMETHEUS_RW_TREND_STATS` dans `charge.sh` (défaut p50, p95, p99, max) |
 
-**Métriques** : k6 les écrit dans Prometheus en remote write (`--web.enable-remote-write-receiver`, déjà actif pour Tempo), avec le label `testid`. Elles sont préfixées `k6_` : `k6_vus`, `k6_http_reqs_total`, `k6_http_req_duration_p95`, en secondes… Le tableau de bord est `apps/grafana/dashboards/tests-de-charge.json`.
+**Métriques** : k6 les écrit dans Prometheus en remote write (`--web.enable-remote-write-receiver`, déjà actif pour Tempo), avec le label `testid`. Elles sont préfixées `k6_` : `k6_vus`, `k6_http_reqs_total`, `k6_http_req_duration_p95`, en secondes… Le tableau de bord est `apps/grafana/dashboards/srv-pilat/tests-de-charge.json`.
 
 **Résultats** : un résumé JSON par test dans `/var/lib/pilat/k6/`, qui survit aux redéploiements mais pas à `vagrant destroy`.
 
@@ -469,4 +470,4 @@ k6 n'a pas de conteneur permanent : `charge` lance un conteneur jetable sur `pil
 
 ---
 
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)

@@ -1,5 +1,7 @@
 apiVersion: 1
 
+# Un fournisseur par dossier Grafana : chaque sous-dossier de apps/grafana/dashboards
+# devient un dossier dans l'interface.
 providers:
   - name: pilat
     folder: SRV-PILAT
@@ -7,4 +9,12 @@ providers:
     disableDeletion: true
     allowUiUpdates: false
     options:
-      path: /etc/grafana/dashboards
+      path: /etc/grafana/dashboards/srv-pilat
+
+  - name: sre-pilat
+    folder: SRE Pilat
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards/sre-pilat

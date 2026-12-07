@@ -1,0 +1,130 @@
+{
+  "uid": "sre-slo-demo-flask",
+  "title": "SLO demo-flask",
+  "description": "SLO de disponibilité de demo-flask : 99,9 % de requêtes sans erreur 5xx sur 30 jours. Règles : apps/prometheus/rules/slo-demo-flask.yml",
+  "tags": ["sre-pilat", "slo", "demo-flask"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "SLO cible",
+      "description": "Engagement : part minimale de requêtes servies sans erreur serveur (5xx), sur 30 jours glissants.",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:demo_flask:objectif" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 1, "color": { "mode": "fixed", "fixedColor": "blue" } } },
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 2, "type": "stat", "title": "SLI actuel (30 jours)",
+      "description": "Part réelle des requêtes sans erreur 5xx sur 30 jours glissants (ou depuis le début des données). Vert : SLO tenu.",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:demo_flask_sli:ratio_rate30d" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit", "decimals": 3,
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "red", "value": null }, { "color": "green", "value": 0.999 }
+          ] }
+        }
+      },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 3, "type": "stat", "title": "Burn rate (1 h)",
+      "description": "Vitesse de consommation du budget sur la dernière heure. 1 = budget épuisé pile en 30 jours. Au-delà de 14,4 (et sur 5 min aussi), l'alerte SLOBudgetBrule part.",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:demo_flask_burn_rate:1h" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none", "decimals": 2, "min": 0,
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 14.4 }
+          ] }
+        }
+      },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 4, "type": "stat", "title": "Budget d'erreur restant",
+      "description": "Minutes de panne totale encore permises sur 30 jours (budget total : 43,2 min), chaque minute coûtant sa part de requêtes en échec. Négatif : le SLO n'est plus tenu.",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:demo_flask_budget_restant:minutes" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m", "decimals": 1,
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "red", "value": null }, { "color": "orange", "value": 0 }, { "color": "green", "value": 10.8 }
+          ] }
+        }
+      },
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } }
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "SLI face à l'objectif",
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "slo:demo_flask_sli:ratio_rate5m", "legendFormat": "SLI 5 min" },
+        { "refId": "B", "expr": "slo:demo_flask_sli:ratio_rate1h", "legendFormat": "SLI 1 h" },
+        { "refId": "C", "expr": "slo:demo_flask_sli:ratio_rate30d", "legendFormat": "SLI 30 j" },
+        { "refId": "D", "expr": "slo:demo_flask:objectif", "legendFormat": "Objectif" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "decimals": 2, "max": 1 },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Objectif" }, "properties": [
+            { "id": "color", "value": { "mode": "fixed", "fixedColor": "red" } },
+            { "id": "custom.lineStyle", "value": { "fill": "dash", "dash": [10, 10] } }
+          ] }
+        ]
+      }
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Burn rate (seuil d'alerte : 14,4)",
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "slo:demo_flask_burn_rate:5m", "legendFormat": "5 min" },
+        { "refId": "B", "expr": "slo:demo_flask_burn_rate:1h", "legendFormat": "1 h" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "thresholdsStyle": { "mode": "line+area" } },
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "transparent", "value": null }, { "color": "red", "value": 14.4 }
+          ] }
+        }
+      }
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Budget d'erreur restant (minutes sur 30 jours)",
+      "gridPos": { "x": 0, "y": 15, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "slo:demo_flask_budget_restant:minutes", "legendFormat": "minutes restantes" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "m",
+          "custom": { "thresholdsStyle": { "mode": "line" } },
+          "thresholds": { "mode": "absolute", "steps": [
+            { "color": "transparent", "value": null }, { "color": "red", "value": 0 }
+          ] }
+        }
+      }
+    },
+    {
+      "id": 8, "type": "text", "title": "Comment lire ce tableau de bord",
+      "gridPos": { "x": 12, "y": 15, "w": 12, "h": 8 },
+      "options": {
+        "mode": "markdown",
+        "content": "**L'engagement** : 999 requêtes sur 1 000 doivent réussir, sur 30 jours.\n\n**Le budget d'erreur**, c'est la marge restante : 0,1 % d'échecs autorisés, soit l'équivalent de **43 minutes de panne totale par mois**. Tant qu'il en reste, on peut prendre des risques (mises en production, maintenance). Quand il est épuisé, on priorise la fiabilité.\n\n**Le burn rate**, c'est la vitesse à laquelle on dépense ce budget : à 1, il dure exactement 30 jours ; à 14,4, il serait vide en 2 jours. Au-delà de 14,4 pendant 1 h et encore sur les 5 dernières minutes, l'alerte **SLOBudgetBrule** part par mail.\n\nDétails : `docs/slo.md`"
+      }
+    }
+  ]
+}

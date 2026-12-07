@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge**
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge** · [SLO](slo.md)
 
 # SRV-PILAT — Tests de charge et de pannes
 
@@ -49,7 +49,7 @@ Ce guide explique comment lancer à la main des tests de charge, de stress et de
 | k6 | Générateur de charge | conteneur éphémère lancé par `charge` | [apps/README.md — k6](../apps/README.md#k6-commande-charge) |
 | `charge` | Lance un scénario k6 | `/usr/local/bin/charge` ([source](../apps/k6/charge.sh)) | — |
 | `toxi` | Pilote Toxiproxy | `/usr/local/bin/toxi` ([source](../apps/toxiproxy/toxi.sh)) | — |
-| Grafana | Tableau de bord « SRV-PILAT — Tests de charge » | <http://srv-pilat.mshome.net:3000/d/pilat-charge> | [tests-de-charge.json](../apps/grafana/dashboards/tests-de-charge.json) |
+| Grafana | Tableau de bord « SRV-PILAT — Tests de charge » | <http://srv-pilat.mshome.net:3000/d/pilat-charge> | [tests-de-charge.json](../apps/grafana/dashboards/srv-pilat/tests-de-charge.json) |
 
 Les cibles disponibles :
 
@@ -95,6 +95,7 @@ charge <scénario> [cible] [options k6...]
 | `stress` | paliers de 50, 100 puis 200 VU | 17 min | À partir de quand se dégrade-t-elle ? |
 | `pic` | 10 VU, rafale de 300 VU pendant 1 min | 3 min | Encaisse-t-elle une rafale, revient-elle à la normale ? |
 | `endurance` | 30 VU | 34 min | Se dégrade-t-elle avec le temps (mémoire, disque) ? |
+| `panne` | Mode panne de demo-flask (503), cible `api` uniquement ; `-e DUREE=… -e TAUX=…` | 5 min | L'alerte du SLO se déclenche-t-elle ? (voir [SLO](slo.md#vérifier--casser-lapplication-volontairement)) |
 
 Chaque VU fait une requête puis attend 1 s : 20 VU représentent environ 20 requêtes par seconde.
 
@@ -247,7 +248,7 @@ Les scénarios du dossier [apps/k6/](../apps/k6/) visent les noms internes (`tox
 - **Les alertes peuvent se déclencher** pendant un stress : `CPUElevee`, `SiteLent`, et des mails dans Mailpit. C'est attendu : c'est aussi une façon de vérifier la chaîne d'alerte.
 - **Toujours finir par `toxi reset`.** Un toxique oublié fausse les tests suivants. Les toxiques ne survivent pas au redémarrage du conteneur toxiproxy.
 - **GLPI et Grafana** sont plus lourds que le site : commencez par `charge fumee`, puis `charge charge`, avant un stress.
-- Le test `endurance` remplit Prometheus et Loki plus que d'habitude (rétention de 15 jours).
+- Le test `endurance` remplit Prometheus et Loki plus que d'habitude (rétention de 30 jours).
 
 ## Ajouter une cible ou un scénario
 
@@ -262,4 +263,4 @@ Les scénarios du dossier [apps/k6/](../apps/k6/) visent les noms internes (`tox
 
 ---
 
-[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge**
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge** · [SLO](slo.md)

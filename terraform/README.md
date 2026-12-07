@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)
 
 # Terraform — applications de SRV-PILAT
 
@@ -100,4 +100,4 @@ Le portail l'affiche automatiquement dès qu'elle tourne.
 
 ---
 
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)

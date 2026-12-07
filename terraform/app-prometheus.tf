@@ -14,7 +14,7 @@ module "prometheus" {
   command = [
     "--config.file=/etc/prometheus/pilat/prometheus.yml",
     "--storage.tsdb.path=/prometheus",
-    "--storage.tsdb.retention.time=15d",
+    "--storage.tsdb.retention.time=30d", # couvre la fenêtre de 30 jours du SLO (apps/prometheus/rules/slo-demo-flask.yml)
     "--web.enable-lifecycle",
     "--web.enable-remote-write-receiver", # métriques générées par Tempo et par k6 (commande charge)
   ]

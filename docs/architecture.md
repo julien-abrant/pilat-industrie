@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)
+[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md)
 
 # SRV-PILAT — Architecture
 
@@ -119,7 +119,7 @@ Les 19 conteneurs sont rangés en six catégories, celles qu'affiche le portail.
 | `pilat-web` | Applications | Site vitrine de Pilat Industries, plus `stub_status` sur 8080 interne | 80 | nginx 1.27-alpine | [`apps/site-pilat/`](../apps/site-pilat/) |
 | `portail` | Applications | Liste en direct des outils, lue dans les labels Docker | 8000 | python 3.12-alpine | [`apps/portail/`](../apps/portail/) |
 | `demo-flask` | Applications | API de démo instrumentée OpenTelemetry | 5000 | construite sur place | [`apps/demo-flask/`](../apps/demo-flask/) |
-| `prometheus` | Supervision | Métriques, 13 jobs de collecte, réception remote write (Tempo, k6), 7 règles d'alerte | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
+| `prometheus` | Supervision | Métriques, 13 jobs de collecte, réception remote write (Tempo, k6), 8 règles d'alerte, règles SLO | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
 | `alertmanager` | Supervision | Routage des alertes vers Mailpit | 9093 | v0.35.1 | [`apps/alertmanager/`](../apps/alertmanager/) |
 | `grafana` | Supervision | Tableaux de bord, logs et traces | 3000 | 13.2.7 | [`apps/grafana/`](../apps/grafana/) |
 | `mailpit` | Supervision | Boîte mail de test | 8025, SMTP 1025 | v1.34.1 | variables `MP_*` |
@@ -151,9 +151,9 @@ Deux liens ne sont pas tracés : Prometheus lit aussi les métriques de demo-fla
 | Traces | demo-flask → OTel Collector → Tempo | [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml), [`apps/tempo/tempo.yaml`](../apps/tempo/tempo.yaml) |
 | Alertes | Prometheus → Alertmanager → Mailpit (SMTP `mailpit:1025`) | [`apps/prometheus/rules/alerts.yml`](../apps/prometheus/rules/alerts.yml), [`apps/alertmanager/alertmanager.yml`](../apps/alertmanager/alertmanager.yml) |
 
-Les 7 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve`.
+Les 8 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve` (dans `alerts.yml`), et `SLOBudgetBrule`, l'alerte de burn rate du [SLO de demo-flask](slo.md) (dans `slo-demo-flask.yml`).
 
-Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT.
+Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO demo-flask » est dans le dossier SRE Pilat.
 
 ## Comptes et Uptime Kuma
 
@@ -227,4 +227,4 @@ Les données vivent dans des volumes Docker nommés `<conteneur>-data` (Grafana,
 
 ---
 
-[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md)
+[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md)

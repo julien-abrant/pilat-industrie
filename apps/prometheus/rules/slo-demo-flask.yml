@@ -1,0 +1,85 @@
+# SLO de disponibilité de demo-flask — explications dans docs/slo.md
+#
+#   SLI      part des requêtes HTTP servies sans erreur serveur (statut différent de 5xx)
+#   SLO      99,9 % sur 30 jours glissants
+#   Budget   0,1 % d'erreurs = 43,2 minutes de panne totale par période de 30 jours
+#   Panne    POST /chaos sur demo-flask (charge panne api) pour casser volontairement l'app
+#
+# Source : http_server_duration_milliseconds_count, compteur de requêtes de demo-flask
+# (instrumentation OpenTelemetry Flask), reçu par otel-collector et lu par Prometheus.
+# Les règles d'enregistrement précalculent les ratios ; le tableau de bord
+# « SLO demo-flask » (dossier SRE Pilat) et l'alerte SLOBudgetBrule les réutilisent.
+
+groups:
+  - name: slo-demo-flask
+    interval: 30s
+    rules:
+      # --- Objectif : la seule valeur à modifier pour changer de SLO ---------------
+      - record: slo:demo_flask:objectif
+        expr: vector(0.999)
+
+      # --- SLI : taux de succès (requêtes non 5xx / toutes les requêtes) -------------
+      - record: slo:demo_flask_sli:ratio_rate5m
+        expr: |
+          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[5m]))
+            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[5m]))
+
+      - record: slo:demo_flask_sli:ratio_rate1h
+        expr: |
+          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h]))
+            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h]))
+
+      - record: slo:demo_flask_sli:ratio_rate30d
+        expr: |
+          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[30d]))
+            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[30d]))
+
+      # --- Burn rate : vitesse de consommation du budget -----------------------------
+      # taux d'erreurs observé / taux d'erreurs autorisé (0,1 %).
+      # 1 = le budget sera tout juste épuisé au bout des 30 jours ;
+      # 14,4 = 2 % du budget mensuel brûlés en une heure (épuisé en un peu plus de 2 jours).
+      - record: slo:demo_flask_burn_rate:5m
+        expr: (1 - slo:demo_flask_sli:ratio_rate5m) / (1 - scalar(slo:demo_flask:objectif))
+
+      - record: slo:demo_flask_burn_rate:1h
+        expr: (1 - slo:demo_flask_sli:ratio_rate1h) / (1 - scalar(slo:demo_flask:objectif))
+
+      # --- Budget d'erreur sur 30 jours, en minutes -----------------------------------
+      # Budget total : (1 - objectif) x 43 200 min (minutes en 30 jours) = 43,2 min.
+      # Consommé     : minutes de panne totale équivalentes. Chaque minute des 30 derniers
+      #                jours compte pour sa part de requêtes en échec : une minute à 100 %
+      #                d'échecs coûte 1 min de budget, une minute à 2 % en coûte 0,02.
+      #                Calculé sur les données réellement présentes : juste, même si
+      #                l'historique fait moins de 30 jours (contrairement à rate(...[30d]),
+      #                qui divise toujours par 30 jours).
+      # Restant      : total - consommé ; négatif = SLO non tenu sur la période.
+      - record: slo:demo_flask_budget_total:minutes
+        expr: (1 - slo:demo_flask:objectif) * 43200
+
+      - record: slo:demo_flask_budget_consomme:minutes
+        # « >= 0 » écarte les points NaN (0/0 : aucune requête sur 5 min), qui rendraient la somme NaN.
+        expr: sum_over_time(((1 - slo:demo_flask_sli:ratio_rate5m) >= 0)[30d:1m]) or vector(0)
+
+      - record: slo:demo_flask_budget_restant:minutes
+        expr: slo:demo_flask_budget_total:minutes - slo:demo_flask_budget_consomme:minutes
+
+      - record: slo:demo_flask_budget_restant:ratio
+        expr: slo:demo_flask_budget_restant:minutes / slo:demo_flask_budget_total:minutes
+
+  - name: slo-demo-flask-alertes
+    rules:
+      # Alerte à deux fenêtres (méthode « multiwindow, multi-burn-rate » du SRE Workbook) :
+      # - 1 h  : la consommation est forte et durable, pas un simple pic ;
+      # - 5 min : elle est toujours en cours, l'alerte retombe vite une fois réparé.
+      - alert: SLOBudgetBrule
+        expr: slo:demo_flask_burn_rate:1h > 14.4 and slo:demo_flask_burn_rate:5m > 14.4
+        for: 1m
+        labels:
+          severity: critical
+          slo: demo-flask-disponibilite
+        annotations:
+          summary: "demo-flask brûle son budget d'erreur {{ $value | printf \"%.0f\" }} fois trop vite"
+          description: >-
+            Le burn rate de demo-flask dépasse 14,4 sur 1 h et sur 5 min : à ce rythme,
+            le budget d'erreur de 30 jours (43,2 min) sera épuisé en moins de 2 jours.
+            Tableau de bord : SRE Pilat > SLO demo-flask.
