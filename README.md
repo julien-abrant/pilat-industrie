@@ -39,7 +39,7 @@ vagrant provision --provision-with apps-clean,apps-upload,apps-upload-tf,apps-de
 | Chemin | Contenu |
 | --- | --- |
 | [`Vagrantfile`](Vagrantfile) | Définition de la VM SRV-PILAT |
-| [`provision/`](provision/) | Scripts d'installation (Docker, Terraform) et de déploiement |
+| [`provision/`](provision/) | Scripts d'installation (Docker, Terraform), de déploiement, et `vagrant-admin.ps1` pour lancer une commande Vagrant en journalisant sa sortie |
 | [`terraform/`](terraform/) | Code Terraform des applications |
 | [`apps/`](apps/) | Configuration de chaque outil, montée dans les conteneurs |
-| [`docs/`](docs/) | Installation, architecture et schémas |
+| [`docs/`](docs/) | Installation, architecture, SLO, tableau de bord SRE, tests de charge, schémas |

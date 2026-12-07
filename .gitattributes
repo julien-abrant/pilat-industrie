@@ -1,1 +1,6 @@
-*.sh text eol=lf
+# Fins de ligne : LF partout dans le dépôt (les fichiers partent dans une VM Linux)
+* text=auto eol=lf
+
+# Binaires
+*.png binary
+*.jpg binary

@@ -10,7 +10,7 @@
 //   charge panne api -e DUREE=3 -e TAUX=0.1  10 % d'échecs pendant 3 min
 //
 // Repères (SLO 99,9 %) : les sondes échouent dans la proportion TAUX, d'où un burn rate
-// d'environ TAUX x 1000 pour demo-flask. Avec TAUX=1, l'alerte SondeHTTPEnEchec part en 2 min.
+// d'environ TAUX x 1000 pour l'infrastructure et la catégorie Applications. Avec TAUX=1, l'alerte SondeHTTPEnEchec part en 2 min.
 import http from 'k6/http';
 import { check, sleep } from 'k6';
 

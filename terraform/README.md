@@ -21,11 +21,12 @@ terraform/
 ├── app-site-pilat.tf    Applications : site, portail, demo-flask
 ├── app-portail.tf
 ├── app-demo-flask.tf
-├── app-prometheus.tf    Supervision : Prometheus, Alertmanager, Grafana, Mailpit, Uptime Kuma
+├── app-prometheus.tf    Supervision : Prometheus, Alertmanager, Grafana, Mailpit, Uptime Kuma, tableau SRE
 ├── app-alertmanager.tf
 ├── app-grafana.tf
 ├── app-mailpit.tf
 ├── app-uptime-kuma.tf   (sondes : apps/uptime-kuma/monitors.yaml, appliquées par kuma-sync)
+├── app-sre-dashboard.tf Tableau de bord SRE maison (port 8090)
 ├── app-node-exporter.tf Collecte : exporters, Alloy, OTel Collector
 ├── app-cadvisor.tf
 ├── app-blackbox-exporter.tf
@@ -69,7 +70,7 @@ module "mon_app" {
   source      = "./modules/service"
   name        = "mon-app"            # nom du conteneur = nom DNS sur pilat-apps
   app         = "mon-app"
-  category    = "Applications"       # Applications, Supervision, Collecte, Stockage, Outils IT
+  category    = "Applications"       # Applications, Supervision, Collecte, Stockage, Outils IT, Tests, Autres
   description = "Ce que fait l'app"  # affiché par le portail
   web_port    = 8090                 # bouton Ouvrir du portail (omettre si pas d'interface)
 
@@ -82,7 +83,8 @@ module "mon_app" {
 }
 ```
 
-4. Son entrée dans `local.services` (`outputs.tf`), et sa sonde dans `apps/prometheus/prometheus.yml`.
+4. Son entrée dans `local.services` (`outputs.tf`), sa sonde dans `apps/prometheus/prometheus.yml` et dans `apps/uptime-kuma/monitors.yaml`.
+5. Sa catégorie dans la table `label_replace` de `apps/prometheus/rules/slo-infra.yml` (sinon elle compte dans « Autres » pour les SLO), et son nom lisible dans `NOMS` de `apps/sre-dashboard/static/app.js`.
 
 Le portail l'affiche automatiquement dès qu'elle tourne.
 

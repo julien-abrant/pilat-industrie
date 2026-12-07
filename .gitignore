@@ -3,3 +3,6 @@
 
 # Journaux (déploiements, vagrant up, terraform apply)
 *.log
+
+# Photos du poste (PXL_*.jpg), hors dépôt
+PXL_*.jpg

@@ -122,6 +122,7 @@ Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait de
 | --- | --- |
 | `/api/prom/query`, `/api/prom/query_range` | Prometheus (la requête PromQL est transmise telle quelle) |
 | `/api/alerts` | Alertmanager, alertes actives, non silencées |
+| `/api/logs?conteneur=…` | Loki : logs d'un conteneur (`secondes`, `limite` jusqu'à 1 000, `filtre`). Le serveur construit lui-même la requête LogQL `{container="…"}` et vérifie le nom du conteneur : la page ne peut pas envoyer de LogQL libre |
 | `/api/chaos` | État du mode panne de demo-flask |
 | `/api/toxiproxy` | Liste des proxys et de leurs toxiques |
 | `/healthz` | Santé du tableau de bord lui-même |
@@ -154,8 +155,9 @@ Il est lui-même supervisé :
 Recettes courantes, toutes dans `app.js` :
 
 - **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlerts`, `loadChaos`) ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
-- **Ajouter un graphique** : ajoutez une carte `<article class="card chart" id="chart-x">` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
+- **Ajouter un graphique** : ajoutez une carte `<article class="card chart-card" id="chart-x"></article>` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
+- **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).
 - **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml).
 - **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
@@ -175,7 +177,7 @@ Ce qui est simulé : les séries utilisées par ce tableau de bord et par les ta
 | `container_cpu_usage_seconds_total` | CPU des conteneurs |
 | `ALERTS` | Alertes déclenchées, avec les mêmes conditions et durées `for` que les règles |
 
-Les autres tableaux de Grafana (nginx, réseau, traces, k6) n'ont que des données réelles. Dans la section SLO par catégorie, glpi-db (sonde TCP) et les six collecteurs (`up`) n'ont pas d'historique simulé : leurs frises sont vides avant la mise en place du SLO, et le SLI de leur catégorie (Outils IT, Collecte) ne compte que les autres conteneurs sur cette période. Dans Grafana, les courbes du tableau « SLO par catégorie » (frises, budget, burn rate) lisent des séries enregistrées : elles ne commencent qu'à leur mise en place. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
+Les autres tableaux de Grafana (nginx, traces, k6) n'ont que des données réelles. Dans la section SLO par catégorie, glpi-db (sonde TCP) et les six collecteurs (`up`) n'ont pas d'historique simulé : leurs frises sont vides avant la mise en place du SLO, et le SLI de leur catégorie (Outils IT, Collecte) ne compte que les autres conteneurs sur cette période. Dans Grafana, les courbes du tableau « SLO par catégorie » (frises, budget, burn rate) lisent des séries enregistrées : elles ne commencent qu'à leur mise en place. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
 
 ### Le scénario
 
@@ -222,7 +224,9 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | --- | --- | --- |
 | La page ne s'ouvre pas | Conteneur arrêté | `docker ps --filter name=sre-dashboard`, `docker logs sre-dashboard` |
 | Une carte affiche « Données indisponibles » | La source (Prometheus, Alertmanager…) ne répond pas | `curl -s localhost:8090/api/prom/query?query=up` dans la VM |
-| Un conteneur est rangé dans « Autres » | Il manque dans la table des catégories des règles | Ajoutez-le dans les `label_replace` de [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) ([méthode](slo.md#modifier-le-slo)) | | Pas de sonde ni de job de collecte pour lui, ou label `conteneur` mal extrait | Requête `slo:conteneur:up` dans Prometheus ; ajoutez sa sonde dans [`prometheus.yml`](../apps/prometheus/prometheus.yml) |
+| Un conteneur est rangé dans « Autres » | Il manque dans la table des catégories des règles | Ajoutez-le dans les `label_replace` de [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) ([méthode](slo.md#modifier-le-slo)) |
+| Un conteneur n'apparaît dans aucune catégorie | Pas de sonde ni de job de collecte pour lui, ou label `conteneur` mal extrait | Requête `slo:conteneur:up` dans Prometheus ; ajoutez sa sonde dans [`prometheus.yml`](../apps/prometheus/prometheus.yml) |
 | Budget ou SLI 30 j à « — » | Règles `slo-infra-30j` pas encore évaluées (toutes les 5 min) | Requêtes `slo:infra_budget_restant:minutes` et `slo:categorie_budget_restant:minutes` dans Prometheus |
 | SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#les-slo-par-catégorie) |
+| La fenêtre des logs est vide | Rien de journalisé sur la période, ou Loki injoignable | Élargissez la période ; `curl -s "localhost:8090/api/logs?conteneur=demo-flask&limite=3"` dans la VM |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |

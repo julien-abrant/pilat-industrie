@@ -7,13 +7,6 @@ SRC=/tmp/pilat
 DEST=/opt/pilat
 STATE_DIR=/var/lib/pilat/terraform
 
-# Migration : ancien déploiement docker compose (avant Terraform)
-if [ -f /opt/pilat-web/compose.yaml ]; then
-  echo "Suppression de l'ancien déploiement docker compose"
-  (cd /opt/pilat-web && docker compose down --rmi local) || true
-  rm -rf /opt/pilat-web
-fi
-
 # Fichiers édités sous Windows : on retire d'éventuels CRLF avant copie
 find "$SRC" -type f -exec sed -i 's/\r$//' {} +
 

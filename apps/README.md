@@ -87,7 +87,7 @@ Le portail (`:8000`) affiche aussi l'état de chaque conteneur.
 Il n'a **rien à configurer pour lister une nouvelle app** : il lit les labels posés par Terraform. Ce qu'il affiche vient du bloc `module` de chaque app :
 
 ```hcl
-category    = "Supervision"   # Applications, Supervision, Collecte, Stockage, Outils IT
+category    = "Supervision"   # Applications, Supervision, Collecte, Stockage, Outils IT, Tests, Autres
 description = "Texte affiché sous le nom"
 web_port    = 3000            # bouton Ouvrir ; omis = « Pas d'interface web »
 web_path    = "/login"        # chemin ouvert, "/" par défaut
@@ -243,12 +243,12 @@ Le tableau de bord SRE maison : SLO global de l'infrastructure, SLO par catégor
 
 | Fichier | Rôle |
 | --- | --- |
-| `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, l'état du mode panne de demo-flask et Toxiproxy |
+| `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, les logs Loki d'un conteneur, l'état du mode panne de demo-flask et Toxiproxy |
 | `static/index.html`, `static/style.css` | Structure de la page, charte graphique du site et du portail |
 | `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 30 s |
 
 - **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.
-- **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).
+- **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).
 - **Objectif du SLO** : `SLO_TARGET` dans `app.js` doit suivre `slo:infra:objectif` dans `apps/prometheus/rules/slo-infra.yml` (il vaut aussi pour les catégories).
 
 Validation (syntaxe Python) :

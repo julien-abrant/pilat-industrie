@@ -75,7 +75,7 @@ sum_over_time((1 - DISPO_1M)[30d:1m])
 | `slo:infra_burn_rate:5m`, `…1h` | Burn rate |
 | `slo:infra_budget_total:minutes`, `…_consomme:…`, `…_restant:…` | Budget : 43,2 min, minutes consommées, minutes restantes (et `slo:infra_budget_restant:ratio`) |
 
-Les fenêtres sont calculées sur les sondes brutes, par sous-requête minute par minute, et non sur les règles d'enregistrement : l'historique existant, y compris l'[historique simulé](sre-dashboard.md#historique-simulé), compte dès le premier calcul. Le calcul sur 30 jours prend moins de 0,1 s ; il est fait toutes les 5 minutes.
+Les fenêtres sont calculées sur les sondes brutes, par sous-requête minute par minute, et non sur les règles d'enregistrement : l'historique existant, y compris l'[historique simulé](sre-dashboard.md#historique-simulé), compte dès le premier calcul. Les calculs sur 30 jours (global et catégories) prennent environ 0,4 s ; ils sont faits toutes les 5 minutes.
 
 **Une approximation** : si deux conteneurs tombent chacun 30 secondes, à des moments différents de la même minute, la minute compte 30 secondes de défaut, pas une minute. À l'échelle de la minute, c'est négligeable.
 

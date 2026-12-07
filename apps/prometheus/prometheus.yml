@@ -96,7 +96,7 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox-exporter:9115
 
-  # Sonde TCP des services sans interface HTTP (MariaDB de GLPI) : SLO par conteneur
+  # Sonde TCP des services sans interface HTTP (MariaDB de GLPI) : état du conteneur, SLO global et catégorie Outils IT
   - job_name: blackbox-tcp
     metrics_path: /probe
     params:

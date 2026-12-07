@@ -192,6 +192,7 @@ Toute modification se fait sur le PC, puis se déploie : Terraform ne recrée qu
 | Créer ou démarrer la VM | `vagrant up` | PowerShell admin, `C:\Users\Julien\Vagrant` |
 | Redéployer les applications | `vagrant provision --provision-with apps-clean,apps-upload,apps-upload-tf,apps-deploy` | PowerShell admin |
 | Arrêter / supprimer la VM | `vagrant halt` / `vagrant destroy` | PowerShell admin |
+| Lancer une commande Vagrant en gardant sa sortie | `pwsh -File provision\vagrant-admin.ps1 <arguments>` (sortie dans `vagrant-admin.log`, ignoré par git) | PowerShell admin |
 | Ouvrir un shell | `vagrant ssh` | PowerShell admin |
 | Voir ce qui changerait | `tf plan` | VM |
 | Lister les URL | `tf output urls` | VM |
@@ -214,11 +215,12 @@ Les autres commandes Vagrant (snapshots, boxes, état global) sont dans le [guid
 2. Créer `terraform/app-<outil>.tf` avec un appel au module `service` (nom, catégorie, description, `web_port`, ports, réseau `pilat-apps`).
 3. Ajouter le module à `local.services` dans `outputs.tf` pour qu'il figure dans `tf output urls`.
 4. Si besoin, ses fichiers dans `apps/<outil>/` (montage via `config_mount`), un job dans `prometheus.yml`, une sonde dans `monitors.yaml`.
-5. Redéployer : le portail l'affiche seul, grâce aux labels posés par le module.
+5. Sa catégorie dans la table `label_replace` de [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml), sinon elle compte dans « Autres » pour les SLO ([méthode](slo.md#modifier-le-slo)), et son nom lisible dans `NOMS` d'[`app.js`](../apps/sre-dashboard/static/app.js).
+6. Redéployer : le portail l'affiche seul, grâce aux labels posés par le module.
 
 ### Données et sauvegardes
 
-Les données vivent dans des volumes Docker nommés `<conteneur>-data` (Grafana, Prometheus, Loki, Tempo, Mailpit, Uptime Kuma, GLPI, MariaDB). Ils survivent aux recréations de conteneurs et aux redéploiements, mais **pas à `vagrant destroy`**, qui supprime le disque de la VM. Le code et la configuration, eux, sont sur le PC.
+Les données vivent dans des volumes Docker nommés `<conteneur>-data` (Grafana, Prometheus, Alertmanager, Alloy, Loki, Tempo, Mailpit, Uptime Kuma, GLPI, MariaDB). Ils survivent aux recréations de conteneurs et aux redéploiements, mais **pas à `vagrant destroy`**, qui supprime le disque de la VM. Le code et la configuration, eux, sont sur le PC.
 
 ### Limites connues
 
