@@ -29,7 +29,7 @@ L'idée centrale : viser 100 % est impossible et coûte très cher. On décide p
 
 | Terme | Définition | Pour demo-flask |
 | --- | --- | --- |
-| **SLI** (indicateur) | Une mesure du service vu par l'utilisateur, exprimée en ratio | Part des requêtes HTTP sans erreur serveur (statut différent de 5xx) |
+| **SLI** (indicateur) | Une mesure du service vu par l'utilisateur, exprimée en ratio | Part des appels réussis : requêtes HTTP sans erreur serveur (5xx) et sondes Blackbox réussies |
 | **SLO** (objectif) | La valeur cible du SLI, sur une période | 99,9 % sur 30 jours glissants |
 | **Budget d'erreur** | 1 − SLO : la part d'échecs tolérée | 0,1 %, soit 43,2 min sur 30 jours (0,001 × 43 200 min) |
 | **Burn rate** | Taux d'erreurs observé ÷ taux autorisé | 1 = rythme normal ; 14,4 = 2 % du budget mensuel en 1 h |
@@ -38,7 +38,12 @@ Pourquoi les **5xx seulement** : une erreur 5xx est la faute du service. Un 404 
 
 ## Le SLO de demo-flask
 
-**Source** : le compteur `http_server_duration_milliseconds_count`. L'instrumentation OpenTelemetry de Flask le produit pour chaque requête, avec son code HTTP (`http_status_code`). Le compteur passe par otel-collector, puis Prometheus le lit ([flux d'observabilité](architecture.md#flux-dobservabilité)).
+**Sources** : le SLI regarde le service de deux côtés, et additionne les deux.
+
+- **Côté serveur** : le compteur `http_server_duration_milliseconds_count`. L'instrumentation OpenTelemetry de Flask le produit pour chaque requête, avec son code HTTP (`http_status_code`). Le compteur passe par otel-collector, puis Prometheus le lit ([flux d'observabilité](architecture.md#flux-dobservabilité)). Une requête compte comme réussie si son code n'est pas 5xx.
+- **Côté client** : la sonde Blackbox `http://demo-flask:5000/health` (`probe_success`, une toutes les 15 s). Chaque sonde compte comme un appel, réussi ou non.
+
+Pourquoi les sondes : un serveur ne peut compter que les requêtes qu'il reçoit. Si demo-flask est arrêté ou figé, il ne sert plus rien et n'enregistre donc aucune erreur. Ses compteurs disparaissent, et un SLI purement serveur resterait à 100 % pendant toute la panne. Les sondes, elles, échouent, et le SLI chute. En temps normal, elles ne pèsent qu'environ 4 appels par minute, face à 25 à 30 requêtes de trafic : leur effet est faible.
 
 **Trafic** : le générateur interne de demo-flask appelle l'API toutes les 2 s. 80 % des appels vont sur `/`, 20 % sur `/slow`, et **0,05 %** sur `/error` (variable `TRAFFIC_ERROR_RATE` dans [terraform/app-demo-flask.tf](../terraform/app-demo-flask.tf)). Ce bruit de fond fait tourner le service autour de 99,95 % : il tient le SLO tout en consommant un peu de budget, comme un vrai service. Les sondes de Blackbox et d'Uptime Kuma sur `/health` comptent aussi.
 
@@ -52,9 +57,16 @@ Elles sont précalculées par des **règles d'enregistrement** dans [apps/promet
 
 ```promql
 # slo:demo_flask_sli:ratio_rate1h
-sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h]))
-  / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h]))
+(
+    (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h])) or vector(0))
+  + (sum(sum_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[1h])) or vector(0))
+) / (
+    (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h])) or vector(0))
+  + (sum(count_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[1h])) or vector(0))
+)
 ```
+
+En haut : les requêtes réussies, plus les sondes réussies (`sum_over_time` d'une série qui vaut 1 ou 0). En bas : toutes les requêtes, plus toutes les sondes (`count_over_time`). `increase` donne un nombre de requêtes, et pas un débit comme `rate`, pour pouvoir l'additionner aux sondes. `or vector(0)` remplace par zéro une partie absente : quand demo-flask est arrêté, ses compteurs disparaissent et le SLI ne repose plus que sur les sondes, toutes en échec.
 
 **Burn rate sur 1 h** : la part d'erreurs observée, divisée par la part autorisée.
 
@@ -170,7 +182,14 @@ Le mode panne se pilote aussi directement : `curl http://localhost:5000/chaos` d
 
 Avec `TAUX=1`, `/health` échoue aussi : l'alerte `SondeHTTPEnEchec` de Prometheus et la sonde demo-flask d'Uptime Kuma se déclenchent en plus. C'est normal : l'application est réellement indisponible.
 
-Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client, donc demo-flask ne renvoie pas de 5xx et le SLI ne bouge pas. Pour mesurer une indisponibilité réseau, il faudrait un SLI côté client, par exemple la sonde Blackbox (`probe_success`).
+**Panne totale : arrêter le conteneur.** `docker stop demo-flask`, puis `docker start demo-flask` pour le relancer. L'application ne répond plus du tout, et ne compte donc plus rien elle-même : seules les sondes Blackbox voient la panne. Le comportement attendu :
+
+- **Après 15 à 45 s** : le SLI sur 5 min chute dès les premières sondes en échec. Pendant les 5 minutes où otel-collector expose encore les derniers compteurs, figés, ils ne contribuent plus aucune requête : seules les sondes comptent.
+- **Après 2 min** : `SondeHTTPEnEchec` passe en *firing* et le mail part.
+- **Le burn rate sur 1 h monte plus lentement** que pendant une panne en 503 : le service ne reçoit plus son propre trafic, et seules les sondes (4 par minute) comptent comme échecs. Sur SRV-PILAT, en journée, il a atteint environ 14 après 8 minutes de panne. `SLOBudgetBrule` ne part donc que pour une panne totale de plus de 8 à 10 minutes ; l'alerte de sonde couvre les plus courtes.
+- **Le budget** se consomme au rythme d'une minute par minute de panne, comme pour une panne en 503.
+
+Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client. demo-flask ne renvoie pas de 5xx, et la sonde Blackbox joint demo-flask directement, sans passer par Toxiproxy : le SLI ne bouge pas.
 
 ## Modifier le SLO
 

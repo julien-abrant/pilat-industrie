@@ -278,6 +278,14 @@ def generer(args):
                        http_host=hote, net_host_name=hote, http_method="GET")
             series_http.append((lab, pts))
 
+    # Sonde de demo-flask : elle compte aussi dans le SLI (une sonde par minute simulée)
+    SONDE_FLASK = "http://demo-flask:5000/health"
+    sonde_flask = [0.0 if SONDE_FLASK in sondes_ko[i] or (erreurs[i] and rng.random() < erreurs[i]) else 1.0
+                   for i in range(n)]
+    for i in range(n):
+        totaux[i] += 1
+        bons[i] += sonde_flask[i]
+
     # --- SLO : mêmes formules que les règles d'enregistrement ----------------------------
     def fenetre(tab, w):
         out, s = array("d", bytes(8 * n)), 0.0
@@ -359,9 +367,8 @@ def generer(args):
     # --- Sondes Blackbox ---------------------------------------------------------------
     series_sondes = []
     for inst, duree in etat["sondes"].items():
-        succes = [0.0 if inst in sondes_ko[i] else 1.0 for i in range(n)]
-        if inst == "http://demo-flask:5000/health":   # la sonde subit aussi les 503 de demo-flask
-            succes = [0.0 if erreurs[i] and rng.random() < erreurs[i] else s for i, s in enumerate(succes)]
+        # la sonde de demo-flask subit aussi ses 503 (déjà tirée pour le SLI)
+        succes = sonde_flask if inst == SONDE_FLASK else [0.0 if inst in sondes_ko[i] else 1.0 for i in range(n)]
         bruit = bruit_lisse(rng, n, 0.22, 0.8)
         d = []
         for i in range(n):

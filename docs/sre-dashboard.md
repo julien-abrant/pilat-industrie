@@ -54,7 +54,7 @@ Un bandeau orange apparaît sous les boutons de période quand un test perturbe 
   - pendant un incident, le temps avant épuisement au rythme de la dernière heure ;
   - après un incident terminé (burn rate 5 min revenu sous 1), « la consommation est revenue à la normale » ;
   - sinon, « il tient sur 30 jours ».
-- **SLI sur 30 jours** : la part des requêtes sans erreur 5xx. Vert au-dessus de 99,9 %, rouge en dessous. Sur une VM récente, il ne porte que sur l'historique existant : juste après un test de panne, il peut être rouge alors que le budget reste large ([explication](slo.md#le-slo-de-demo-flask)).
+- **SLI sur 30 jours** : la part des appels réussis, c'est-à-dire des requêtes sans erreur 5xx et des sondes Blackbox réussies. Les sondes rendent visibles les pannes totales ([explication](slo.md#le-slo-de-demo-flask)). Vert au-dessus de 99,9 %, rouge en dessous. Sur une VM récente, il ne porte que sur l'historique existant : juste après un test de panne, il peut être rouge alors que le budget reste large ([explication](slo.md#le-slo-de-demo-flask)).
 - **Burn rate sur 1 h et sur 5 min** : la vitesse de consommation du budget. 1 = le budget dure exactement 30 jours. Les seuils :
   - vert jusqu'à 1 ;
   - jaune au-dessus de 1 ;

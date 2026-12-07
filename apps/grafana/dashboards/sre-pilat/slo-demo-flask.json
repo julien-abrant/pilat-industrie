@@ -1,7 +1,7 @@
 {
   "uid": "sre-slo-demo-flask",
   "title": "SLO demo-flask",
-  "description": "SLO de disponibilité de demo-flask : 99,9 % de requêtes sans erreur 5xx sur 30 jours. Règles : apps/prometheus/rules/slo-demo-flask.yml",
+  "description": "SLO de disponibilité de demo-flask : 99,9 % d'appels réussis (requêtes sans erreur 5xx et sondes Blackbox) sur 30 jours. Règles : apps/prometheus/rules/slo-demo-flask.yml",
   "tags": ["sre-pilat", "slo", "demo-flask"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -10,7 +10,7 @@
   "panels": [
     {
       "id": 1, "type": "stat", "title": "SLO cible",
-      "description": "Engagement : part minimale de requêtes servies sans erreur serveur (5xx), sur 30 jours glissants.",
+      "description": "Engagement : part minimale d'appels réussis (requêtes sans erreur serveur 5xx et sondes Blackbox de /health), sur 30 jours glissants.",
       "gridPos": { "x": 0, "y": 0, "w": 6, "h": 6 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "expr": "slo:demo_flask:objectif" }],
@@ -19,7 +19,7 @@
     },
     {
       "id": 2, "type": "stat", "title": "SLI actuel (30 jours)",
-      "description": "Part réelle des requêtes sans erreur 5xx sur 30 jours glissants (ou depuis le début des données). Vert : SLO tenu.",
+      "description": "Part réelle des appels réussis (requêtes sans 5xx et sondes) sur 30 jours glissants (ou depuis le début des données). Vert : SLO tenu.",
       "gridPos": { "x": 6, "y": 0, "w": 6, "h": 6 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "expr": "slo:demo_flask_sli:ratio_rate30d" }],

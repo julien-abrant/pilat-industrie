@@ -1,12 +1,16 @@
 # SLO de disponibilité de demo-flask — explications dans docs/slo.md
 #
-#   SLI      part des requêtes HTTP servies sans erreur serveur (statut différent de 5xx)
+#   SLI      part des appels réussis, vus de deux côtés :
+#              - côté serveur : requêtes HTTP servies sans erreur 5xx (compteur OpenTelemetry) ;
+#              - côté client  : sondes Blackbox de /health réussies (une toutes les 15 s).
+#            Les sondes rendent visibles les pannes totales : une application arrêtée ne
+#            compte plus rien elle-même, mais ses sondes échouent et font chuter le SLI.
 #   SLO      99,9 % sur 30 jours glissants
 #   Budget   0,1 % d'erreurs = 43,2 minutes de panne totale par période de 30 jours
-#   Panne    POST /chaos sur demo-flask (charge panne api) pour casser volontairement l'app
+#   Panne    POST /chaos sur demo-flask (charge panne api), ou arrêt du conteneur
 #
-# Source : http_server_duration_milliseconds_count, compteur de requêtes de demo-flask
-# (instrumentation OpenTelemetry Flask), reçu par otel-collector et lu par Prometheus.
+# Sources : http_server_duration_milliseconds_count (instrumentation OpenTelemetry Flask,
+# reçu par otel-collector) et probe_success de la sonde http://demo-flask:5000/health.
 # Les règles d'enregistrement précalculent les ratios ; le tableau de bord
 # « SLO demo-flask » (dossier SRE Pilat) et l'alerte SLOBudgetBrule les réutilisent.
 
@@ -18,21 +22,38 @@ groups:
       - record: slo:demo_flask:objectif
         expr: vector(0.999)
 
-      # --- SLI : taux de succès (requêtes non 5xx / toutes les requêtes) -------------
+      # --- SLI : (requêtes non 5xx + sondes réussies) / (requêtes + sondes) -----------
+      # « or vector(0) » : quand demo-flask est arrêté, ses compteurs disparaissent ;
+      # le SLI ne repose alors plus que sur les sondes, toutes en échec.
       - record: slo:demo_flask_sli:ratio_rate5m
         expr: |
-          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[5m]))
-            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[5m]))
+          (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[5m])) or vector(0))
+            + (sum(sum_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[5m])) or vector(0))
+          ) / (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask"}[5m])) or vector(0))
+            + (sum(count_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[5m])) or vector(0))
+          )
 
       - record: slo:demo_flask_sli:ratio_rate1h
         expr: |
-          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h]))
-            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h]))
+          (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[1h])) or vector(0))
+            + (sum(sum_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[1h])) or vector(0))
+          ) / (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask"}[1h])) or vector(0))
+            + (sum(count_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[1h])) or vector(0))
+          )
 
       - record: slo:demo_flask_sli:ratio_rate30d
         expr: |
-          sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[30d]))
-            / sum(rate(http_server_duration_milliseconds_count{exported_job="demo-flask"}[30d]))
+          (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask", http_status_code!~"5.."}[30d])) or vector(0))
+            + (sum(sum_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[30d])) or vector(0))
+          ) / (
+              (sum(increase(http_server_duration_milliseconds_count{exported_job="demo-flask"}[30d])) or vector(0))
+            + (sum(count_over_time(probe_success{job="blackbox-http", instance="http://demo-flask:5000/health"}[30d])) or vector(0))
+          )
 
       # --- Burn rate : vitesse de consommation du budget -----------------------------
       # taux d'erreurs observé / taux d'erreurs autorisé (0,1 %).
