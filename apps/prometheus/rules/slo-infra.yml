@@ -1,0 +1,127 @@
+# SLO global de l'infrastructure SRV-PILAT — explications dans docs/slo.md
+#
+#   Règle    l'infrastructure est en défaut dès qu'un seul des 20 conteneurs ne répond pas
+#   SLI      part des minutes où les 20 conteneurs répondent tous
+#   SLO      99,9 % sur 30 jours glissants
+#   Budget   43,2 min de défaut sur 30 jours, pour toute l'infrastructure
+#
+# Chaque minute, la disponibilité de l'infrastructure est celle du conteneur le moins
+# disponible : min() des SLI sur 1 min de slo-conteneurs.yml (sonde HTTP, sonde TCP ou up).
+# Une minute où un conteneur échoue à toutes ses sondes coûte une minute de budget.
+# Les fenêtres sont calculées sur les données brutes, par sous-requête minute par minute :
+# l'historique existant (y compris l'historique simulé) compte dès le premier calcul.
+
+groups:
+  - name: slo-infra
+    interval: 30s
+    rules:
+      - record: slo:infra:objectif
+        expr: vector(0.999)
+
+      # Disponibilité de l'infrastructure sur la dernière minute (1 = les 20 conteneurs répondent)
+      - record: slo:infra_disponible:ratio_rate1m
+        expr: |
+          min(
+            max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+          )
+
+      # Conteneurs suivis et conteneurs injoignables (dernière sonde ou collecte en échec)
+      - record: slo:infra_conteneurs:suivis
+        expr: |
+          count(
+            max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+          )
+
+      - record: slo:infra_conteneurs:injoignables
+        expr: |
+          count((
+            max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+          ) == 0) or vector(0)
+
+      - record: slo:infra_sli:ratio_rate5m
+        expr: |
+          avg_over_time((
+            min(
+              max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+              or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+            )
+          )[5m:1m])
+
+      - record: slo:infra_sli:ratio_rate1h
+        expr: |
+          avg_over_time((
+            min(
+              max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+              or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+            )
+          )[1h:1m])
+
+      - record: slo:infra_burn_rate:5m
+        expr: (1 - slo:infra_sli:ratio_rate5m) / (1 - scalar(slo:infra:objectif))
+
+      - record: slo:infra_burn_rate:1h
+        expr: (1 - slo:infra_sli:ratio_rate1h) / (1 - scalar(slo:infra:objectif))
+
+  # Fenêtre de 30 jours : calcul plus lourd, évalué toutes les 5 minutes
+  - name: slo-infra-30j
+    interval: 5m
+    rules:
+      - record: slo:infra_sli:ratio_rate30d
+        expr: |
+          avg_over_time((
+            min(
+              max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+              or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+            )
+          )[30d:1m])
+
+      # Minutes de défaut sur 30 jours : somme, minute par minute, de la part de la minute
+      # pendant laquelle le conteneur le moins disponible ne répondait pas.
+      - record: slo:infra_budget_consomme:minutes
+        expr: |
+          sum_over_time((1 - (
+            min(
+              max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+              or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+            )
+          ))[30d:1m])
+
+      - record: slo:infra_budget_total:minutes
+        expr: (1 - scalar(slo:infra:objectif)) * 43200
+
+      - record: slo:infra_budget_restant:minutes
+        expr: slo:infra_budget_total:minutes - slo:infra_budget_consomme:minutes
+
+      - record: slo:infra_budget_restant:ratio
+        expr: slo:infra_budget_restant:minutes / slo:infra_budget_total:minutes
+
+  - name: slo-infra-alertes
+    rules:
+      # Alerte à deux fenêtres (SRE Workbook) : 2 % du budget mensuel brûlé en une heure,
+      # et la consommation est toujours en cours.
+      - alert: SLOInfraBudgetBrule
+        expr: slo:infra_burn_rate:1h > 14.4 and slo:infra_burn_rate:5m > 14.4
+        for: 1m
+        labels:
+          severity: critical
+          slo: infra-disponibilite
+        annotations:
+          summary: "L'infrastructure brûle son budget de disponibilité (× {{ $value | printf \"%.0f\" }} sur 1 h)"
+          description: >-
+            Au moins un conteneur ne répond pas depuis plusieurs minutes : à ce rythme, le budget de
+            43,2 min de l'infrastructure sera épuisé en moins de 2 jours. Tableau de bord SRE.
+
+      - alert: SLOInfraBudgetEpuise
+        expr: slo:infra_budget_restant:minutes <= 0
+        for: 5m
+        labels:
+          severity: warning
+          slo: infra-disponibilite
+        annotations:
+          summary: "L'infrastructure a épuisé son budget de disponibilité sur 30 jours"
+          description: >-
+            Les conteneurs ont été en défaut plus de 43,2 minutes au total sur les 30 derniers jours :
+            le SLO de 99,9 % de l'infrastructure n'est plus tenu. Priorité à la fiabilité.

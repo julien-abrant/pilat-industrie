@@ -1,4 +1,4 @@
-"""Tableau de bord SRE de SRV-PILAT : SLO des conteneurs, infrastructure, alertes.
+"""Tableau de bord SRE de SRV-PILAT : SLO de l'infrastructure et des conteneurs, VM, alertes.
 
 Sert l'interface (static/) et relaie en lecture seule les API dont elle a besoin,
 pour que le navigateur n'ait qu'une seule origine à joindre :

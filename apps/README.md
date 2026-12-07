@@ -118,7 +118,7 @@ web_path    = "/login"        # chemin ouvert, "/" par défaut
 | Fichier | Rôle |
 | --- | --- |
 | `apps/prometheus/prometheus.yml` | Intervalle de collecte, cibles (`scrape_configs`), sondes blackbox, lien vers Alertmanager |
-| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-conteneurs.yml` pour le [SLO de chaque conteneur](../docs/slo.md) |
+| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-infra.yml` pour le [SLO global de l'infrastructure](../docs/slo.md), `slo-conteneurs.yml` pour son détail par conteneur |
 | `apps/prometheus/historique/` | Génération de 90 jours d'historique simulé (`historique-simule.sh --oui`, qui efface d'abord toutes les métriques) : voir le [guide du tableau de bord SRE](../docs/sre-dashboard.md#historique-simulé) |
 | `terraform/app-prometheus.tf` | Rétention (`--storage.tsdb.retention.time=100d` : fenêtre du SLO et historique simulé) et autres options de lancement |
 
@@ -187,7 +187,7 @@ Fichier : `apps/alertmanager/alertmanager.yml`.
 | `apps/grafana/provisioning/datasources/datasources.yaml` | Sources Prometheus, Loki, Tempo, Alertmanager et leurs liens (log → trace, trace → logs, carte des services) |
 | `apps/grafana/provisioning/dashboards/dashboards.yaml` | Dossiers `SRV-PILAT` et `SRE Pilat` (un fournisseur par sous-dossier de `dashboards/`) |
 | `apps/grafana/dashboards/srv-pilat/*.json` | Tableaux de bord du dossier SRV-PILAT (Infrastructure, Applications, Tests de charge) |
-| `apps/grafana/dashboards/sre-pilat/*.json` | Tableaux de bord du dossier SRE Pilat (SLO des conteneurs) |
+| `apps/grafana/dashboards/sre-pilat/*.json` | Tableaux de bord du dossier SRE Pilat (SLO de l'infrastructure, SLO des conteneurs) |
 | `terraform/app-grafana.tf` | Variables `GF_*` : langue, SMTP, compte admin (variables `admin_*`) |
 
 - **Modifier un tableau de bord** : les tableaux provisionnés sont en lecture seule (`allowUiUpdates: false`). Modifiez-le dans l'interface, puis faites **Exporter > Exporter en JSON**. Remplacez le fichier dans `apps/grafana/dashboards/<dossier>/` en gardant le même `uid`, puis redéployez.
@@ -239,7 +239,7 @@ Si la double authentification est activée sur le compte : `KUMA_2FA=123456 kuma
 
 ### sre-dashboard (port 8090)
 
-Le tableau de bord SRE maison : SLO de chaque conteneur, infrastructure et alertes sur une page. Le [guide du tableau de bord SRE](../docs/sre-dashboard.md) explique chaque graphique.
+Le tableau de bord SRE maison : SLO global de l'infrastructure, détail par conteneur, VM et alertes sur une page. Le [guide du tableau de bord SRE](../docs/sre-dashboard.md) explique chaque graphique.
 
 | Fichier | Rôle |
 | --- | --- |
@@ -249,7 +249,7 @@ Le tableau de bord SRE maison : SLO de chaque conteneur, infrastructure et alert
 
 - **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.
 - **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).
-- **Objectif du SLO** : `SLO_TARGET` dans `app.js` doit suivre `slo:conteneurs:objectif` dans `apps/prometheus/rules/slo-conteneurs.yml`.
+- **Objectif du SLO** : `SLO_TARGET` dans `app.js` doit suivre `slo:infra:objectif` et `slo:conteneurs:objectif` dans `apps/prometheus/rules/`.
 
 Validation (syntaxe Python) :
 

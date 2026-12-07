@@ -15,7 +15,7 @@ VM Debian 12 sur Hyper-V, créée par Vagrant, qui fait tourner 20 conteneurs Do
 | [Configuration des apps](apps/README.md) | Configurer chaque outil : fichiers, réglages, validation |
 | [Terraform](terraform/README.md) | Arborescence Terraform, module `service`, commandes `tf` |
 | [Tests de charge](docs/tests-de-charge.md) | Lancer à la main des tests de charge, de stress et de pannes (k6, Toxiproxy), lire les résultats |
-| [SLO](docs/slo.md) | SLO de disponibilité de chacun des 20 conteneurs : SLI, budget d'erreur, burn rate, alertes, tableaux de bord, test de panne |
+| [SLO](docs/slo.md) | SLO global de l'infrastructure (en défaut dès qu'un conteneur tombe) et son détail par conteneur : SLI, budget d'erreur, burn rate, alertes, tableaux de bord, test de panne |
 | [Tableau de bord SRE](docs/sre-dashboard.md) | Le tableau de bord SRE maison (port 8090) : lire chaque graphique, son calcul, l'adapter |
 
 ## Démarrage rapide

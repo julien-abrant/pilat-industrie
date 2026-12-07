@@ -14,7 +14,7 @@ const RANGES = {
   '7d': { seconds: 604800, step: 1800, window: '1h' },
 };
 const REFRESH_MS = 30000;
-const SLO_TARGET = 0.999; // doit suivre slo:conteneurs:objectif (apps/prometheus/rules/slo-conteneurs.yml)
+const SLO_TARGET = 0.999; // doit suivre slo:infra:objectif et slo:conteneurs:objectif (apps/prometheus/rules/)
 const BURN_ALERT = 14.4;
 
 let rangeKey = RANGES[localStorage.getItem('sre-range')] ? localStorage.getItem('sre-range') : '1h';
@@ -400,6 +400,110 @@ function setMeter(meter, ratio, level) {
   meter.setAttribute('aria-valuenow', Math.round(Math.max(0, Math.min(1, ratio)) * 100));
 }
 
+function setTile(id, value, level, subText) {
+  const tile = document.getElementById(id);
+  tile.querySelector('.tile-value').textContent = value;
+  const sub = tile.querySelector('.tile-sub');
+  sub.replaceChildren();
+  if (level) badge(sub, level, subText); else sub.textContent = subText;
+}
+
+function burnLevel(b) {
+  if (b === null) return ['nodata', 'Pas de données'];
+  if (b >= BURN_ALERT) return ['critical', 'Seuil d\'alerte dépassé'];
+  if (b > 1) return ['warning', 'Plus vite que prévu'];
+  return ['good', 'Rythme soutenable'];
+}
+
+// --- SLO global de l'infrastructure : en défaut dès qu'un conteneur ne répond pas ---------
+// Règles : apps/prometheus/rules/slo-infra.yml
+async function loadInfraSlo() {
+  const [restant, total, sli30, burn1h, burn5m, suivis, injoignables] = await Promise.all([
+    prom('slo:infra_budget_restant:minutes'),
+    prom('slo:infra_budget_total:minutes'),
+    prom('slo:infra_sli:ratio_rate30d'),
+    prom('slo:infra_burn_rate:1h'),
+    prom('slo:infra_burn_rate:5m'),
+    prom('slo:infra_conteneurs:suivis'),
+    prom('slo:infra_conteneurs:injoignables'),
+  ]).then((rs) => rs.map(scalar));
+
+  // Chiffre principal : budget restant de toute l'infrastructure
+  const budgetTotal = total || 43.2;
+  const enDefaut = injoignables !== null && injoignables > 0;
+  $('#budget-card').classList.toggle('defaut', enDefaut);
+  $('#budget-value').textContent = restant === null ? '—' : num(restant, 1);
+  $('#budget-of').textContent = `min sur ${num(budgetTotal, 1)}`;
+  const ratio = restant === null ? 0 : restant / budgetTotal;
+  setMeter($('#budget-meter'), ratio, ratio <= 0 ? 'critical' : ratio < 0.25 ? 'warning' : '');
+  const note = $('#budget-note');
+  note.replaceChildren();
+  if (restant === null) {
+    note.textContent = 'Pas encore de données de SLO (calcul toutes les 5 minutes).';
+  } else if (restant <= 0) {
+    badge(note, 'critical', 'Budget épuisé : le SLO de l\'infrastructure n\'est plus tenu sur 30 jours. Priorité à la fiabilité.');
+  } else if (enDefaut) {
+    badge(note, 'critical', `Infrastructure en défaut : chaque minute coûte une minute de budget.`);
+    if (burn1h !== null && burn1h > 1) {
+      note.append(' Au rythme de la dernière heure, épuisé dans ');
+      htmlEl('strong', null, duration(restant / (burn1h * (1 - SLO_TARGET))), note);
+      note.append('.');
+    }
+  } else if (burn1h !== null && burn1h > 1) {
+    // Défaut dans l'heure, mais terminé : projeter le rythme d'une heure n'aurait plus de sens
+    note.append(`${num(Math.max(0, ratio * 100), 0)} % du budget restant. Un défaut a entamé le budget dans la dernière heure ; `);
+    htmlEl('strong', null, 'tous les conteneurs répondent de nouveau', note);
+    note.append('.');
+  } else {
+    note.append(`${num(Math.max(0, ratio * 100), 0)} % du budget restant. Au rythme de la dernière heure, `);
+    htmlEl('strong', null, 'il tient sur 30 jours', note);
+    note.append('.');
+  }
+
+  setTile('tile-up', suivis === null ? '—' : `${num(suivis - (injoignables || 0), 0)} / ${num(suivis, 0)}`,
+    suivis === null ? 'nodata' : enDefaut ? 'critical' : 'good',
+    suivis === null ? 'Pas de données' : enDefaut ? `${num(injoignables, 0)} injoignable(s) : infra en défaut` : 'Tous répondent');
+  setTile('tile-sli', sli30 === null ? '—' : `${num(sli30 * 100, 3)} %`,
+    sli30 === null ? 'nodata' : sli30 >= SLO_TARGET ? 'good' : 'critical',
+    sli30 === null ? 'Pas de données' : sli30 >= SLO_TARGET ? 'Objectif 99,9 % tenu' : 'Sous l\'objectif de 99,9 %');
+  const [l1, t1] = burnLevel(burn1h);
+  setTile('tile-burn1h', burn1h === null ? '—' : `× ${num(burn1h, burn1h < 10 ? 2 : 0)}`, l1, t1);
+  const [l5, t5] = burnLevel(burn5m);
+  setTile('tile-burn5m', burn5m === null ? '—' : `× ${num(burn5m, burn5m < 10 ? 2 : 0)}`, l5, t5);
+
+  const [budgetSeries, burnSeries, downSeries] = await Promise.all([
+    promRange('slo:infra_budget_restant:minutes'),
+    Promise.all([promRange('slo:infra_burn_rate:5m'), promRange('slo:infra_burn_rate:1h')]),
+    promRange(`count((${dispoExpr(`${Math.max(60, RANGES[rangeKey].step)}s`)}) < 1) or vector(0)`),
+  ]);
+  lineChart($('#chart-budget'), {
+    title: 'Budget d\'erreur restant',
+    sub: 'Minutes de défaut encore permises sur 30 jours · chaque incident y laisse une marche',
+    series: [{ name: 'Budget restant', color: '--series-1', points: budgetSeries[0] ? budgetSeries[0].points : [] }],
+    fmt: (v) => `${num(v, 1)} min`,
+    yMax: budgetTotal,
+  });
+  lineChart($('#chart-burn'), {
+    title: 'Burn rate',
+    sub: 'Vitesse de consommation du budget · 1 = il dure 30 jours',
+    series: [
+      { name: 'sur 5 min', color: '--series-1', points: burnSeries[0][0] ? burnSeries[0][0].points : [] },
+      { name: 'sur 1 h', color: '--series-2', points: burnSeries[1][0] ? burnSeries[1][0].points : [] },
+    ],
+    fmt: (v) => `× ${num(v, v < 10 ? 2 : 0)}`,
+    threshold: { value: BURN_ALERT, label: 'seuil d\'alerte × 14,4' },
+  });
+  lineChart($('#chart-down'), {
+    title: 'Conteneurs en défaut',
+    sub: 'Nombre de conteneurs qui ont manqué au moins une sonde · au-dessus de 0, l\'infra est en défaut',
+    series: [{ name: 'En défaut', color: '--series-1', points: downSeries[0] ? downSeries[0].points : [] }],
+    fmt: (v) => num(v, 0),
+    stepped: true, yMax: 2,
+  });
+
+  return { restant, burn1h, burn5m, injoignables: injoignables || 0 };
+}
+
 // --- Services et conteneurs : SLO de disponibilité de chacun des 20 conteneurs -------------
 // Même définition que apps/prometheus/rules/slo-conteneurs.yml : sonde HTTP ou TCP quand le
 // conteneur en a une, sinon réussite de la collecte Prometheus (up). fenetre = null : valeur instantanée.
@@ -617,13 +721,21 @@ async function loadChaos() {
   return parts.length > 0;
 }
 
-function setGlobalStatus({ alerts, conteneurs, chaos }) {
+function setGlobalStatus({ alerts, conteneurs, infra, chaos }) {
   let level = 'good';
-  let label = 'Tous les services sont opérationnels';
+  let label = 'Infrastructure opérationnelle : les 20 conteneurs répondent';
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
-  if (conteneurs.down > 0 || critical > 0) {
+  const down = Math.max(conteneurs.down, infra.injoignables);
+  if (down > 0 || critical > 0) {
     level = 'critical';
-    label = conteneurs.down > 0 ? `Incident : ${conteneurs.down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
+    label = down > 0 ? `Infrastructure en défaut : ${down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
+  } else if (infra.restant !== null && infra.restant <= 0) {
+    level = 'warning';
+    label = 'Budget de l\'infrastructure épuisé';
+  } else if (infra.burn1h > 1 && infra.burn5m > 1) {
+    // Même logique que l'alerte SLOInfraBudgetBrule : les deux fenêtres doivent brûler
+    level = 'warning';
+    label = 'Budget de l\'infrastructure consommé trop vite';
   } else if (conteneurs.sousObjectif > 0) {
     level = 'warning';
     label = `${conteneurs.sousObjectif} conteneur(s) sous l'objectif de 30 jours`;
@@ -648,15 +760,17 @@ async function refresh() {
   refreshing = true;
   document.body.classList.add('loading'); // les graphiques gardent leur rendu, en transparence
   const safe = (p, card, title) => p.catch((e) => { if (card) showError(card, title, e); return null; });
-  const [alerts, conteneurs, chaos] = await Promise.all([
+  const [alerts, conteneurs, infra, chaos] = await Promise.all([
     safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
     safe(loadAvailability(), $('#availability'), 'Services et conteneurs'),
+    safe(loadInfraSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
     safe(loadChaos(), null),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),
   ]);
   setGlobalStatus({
     alerts: alerts || [],
     conteneurs: conteneurs || { down: 0, sousObjectif: 0 },
+    infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0 },
     chaos: !!chaos,
   });
   $('#last-refresh').textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}`;

@@ -117,15 +117,34 @@ main { padding-bottom: 32px; }
 .loading .card { opacity: .65; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.grid-3.spaced { margin-top: 14px; }
+.slo-grid { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1300px) {
+  .slo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hero-card { grid-column: 1 / -1; }
+}
+@media (max-width: 1000px) {
+  .grid-3.spaced { grid-template-columns: 1fr; }
+}
 @media (max-width: 760px) {
-  .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .grid-2, .grid-3, .slo-grid { grid-template-columns: 1fr; }
   .links { display: none; }
   .wrap { padding: 0 16px; }
 }
 
+/* Chiffre principal : la carte mise en avant, comme les certifications du site */
+.hero-card { border-left: 4px solid var(--copper); }
+.hero-row { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 14px; }
+.hero-value { font-family: var(--serif); font-size: 3.4rem; font-weight: 700; line-height: 1; color: var(--copper-dark); font-variant-numeric: lining-nums tabular-nums; }
+.hero-unit { color: var(--muted); font-size: 1rem; }
+.hero-note { margin: 12px 0 0; color: var(--muted); }
+.hero-note strong { color: var(--ink); }
+.hero-card.defaut { border-left-color: var(--critical); }
+
 /* Tuiles chiffrées */
 .tile { display: flex; flex-direction: column; gap: 6px; }
 .tile-value { font-family: var(--serif); font-size: 1.9rem; font-weight: 700; line-height: 1.15; font-variant-numeric: lining-nums tabular-nums; }
+.tile-sub { color: var(--muted); font-size: .84rem; display: flex; align-items: center; gap: 6px; }
 .badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); }
 .badge .dot { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 10px; color: #fff; flex: none; }
 .dot.good { background: var(--good); }

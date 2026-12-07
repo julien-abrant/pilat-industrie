@@ -21,7 +21,8 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | Zone | Question à laquelle elle répond | Source |
 | --- | --- | --- |
 | Bandeau du haut | Tout va-t-il bien, là, maintenant ? | Alertes, conteneurs, budgets, mode panne |
-| Services et conteneurs | Les 20 conteneurs répondent-ils ? Lequel a le plus entamé son budget ? | SLO des conteneurs ([SLO](slo.md#les-slo-des-conteneurs)), sondes Blackbox, cAdvisor |
+| Engagement de service | L'infrastructure tient-elle son SLO ? Combien de marge reste-t-il ? | SLO global de l'infrastructure ([SLO](slo.md#le-slo-global-de-linfrastructure)) |
+| Services et conteneurs | Quel conteneur met l'infrastructure en défaut ? Lequel a le plus entamé son budget ? | SLO des conteneurs ([SLO](slo.md#les-slo-des-conteneurs)), sondes Blackbox, cAdvisor |
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
 | Alertes | Qu'est-ce qui est en cours, et quand les alertes se sont-elles déclenchées ? | Alertmanager, série `ALERTS` |
 
@@ -39,16 +40,31 @@ La pastille en haut résume l'état général, du plus grave au moins grave :
 
 | Pastille | Quand |
 | --- | --- |
-| ✕ Incident (rouge) | Un conteneur est injoignable, ou une alerte `critical` est active |
-| ! Avertissement (jaune) | Un conteneur a épuisé son budget de 30 jours, ou une alerte non critique est active |
+| ✕ Infrastructure en défaut (rouge) | Un conteneur au moins est injoignable, ou une alerte `critical` est active |
+| ! Avertissement (jaune) | Budget de l'infrastructure épuisé, burn rate au-dessus de 1 **à la fois** sur 1 h et sur 5 min (même logique que `SLOInfraBudgetBrule`), un conteneur sous son objectif de 30 jours, ou une alerte non critique active |
 | ! Test de panne en cours (orange) | Le mode panne de demo-flask est actif et rien d'autre ne va mal |
-| ✓ Opérationnel (vert) | Rien de tout cela |
+| ✓ Infrastructure opérationnelle (vert) | Les 20 conteneurs répondent et rien de tout cela |
+
+### Engagement de service
+
+Le SLO global de l'infrastructure ([détail](slo.md#le-slo-global-de-linfrastructure)) : tant que les 20 conteneurs ne sont pas tous UP, l'infrastructure est en défaut. Objectif : 99,9 % du temps sur 30 jours, soit 43,2 min de défaut permises.
+
+- **Budget d'erreur restant** : le chiffre principal de la page. C'est le nombre de minutes de défaut encore permises sur 30 jours glissants, sur 43,2. La carte prend un liseré rouge pendant un défaut. La jauge et la phrase dessous donnent la part restante, puis :
+  - pendant un défaut, qu'il coûte une minute par minute et, au rythme de la dernière heure, le temps avant épuisement ;
+  - après un défaut terminé, « tous les conteneurs répondent de nouveau » ;
+  - sinon, « il tient sur 30 jours ».
+- **Conteneurs UP** : par exemple 20 / 20. En dessous de 20, la tuile passe au rouge : l'infrastructure est en défaut.
+- **SLI sur 30 jours** : la part des minutes où les 20 conteneurs répondaient tous. Vert au-dessus de 99,9 %, rouge en dessous.
+- **Burn rate sur 1 h et sur 5 min** : la vitesse de consommation du budget. 1 = le budget dure exactement 30 jours. Vert jusqu'à 1, jaune au-dessus, rouge au-dessus de 14,4, le seuil de l'alerte.
+- **Graphique « Budget d'erreur restant »** : chaque défaut y laisse une marche vers le bas. Plus la marche est haute, plus le défaut a coûté.
+- **Graphique « Burn rate »** : les fenêtres 5 min et 1 h, avec la ligne de seuil × 14,4.
+- **Graphique « Conteneurs en défaut »** : le nombre de conteneurs qui ont manqué au moins une sonde, sur la période. Au-dessus de 0, l'infrastructure est en défaut ; la section suivante dit lesquels.
 
 Un bandeau orange apparaît sous les boutons de période quand un test perturbe volontairement l'infrastructure. Il indique le taux et la fin du mode panne de demo-flask (`charge panne api`), ainsi que les toxiques actifs sur Toxiproxy ([tests de charge](tests-de-charge.md)). Ainsi, personne ne confond un test avec un vrai incident.
 
 ### Services et conteneurs
 
-Chacun des 20 conteneurs de SRV-PILAT a son SLO de disponibilité : 99,9 % sur 30 jours, soit 43,2 min de budget ([détail](slo.md#les-slo-des-conteneurs)). Au-dessus du tableau, trois repères : le nombre de conteneurs joignables, le nombre sous l'objectif, et le conteneur au budget le plus entamé. Le lien « détail dans Grafana » ouvre le tableau « SLO des conteneurs ».
+Le détail du SLO global : quel conteneur met l'infrastructure en défaut. Chacun des 20 conteneurs a aussi son propre SLO de disponibilité : 99,9 % sur 30 jours, soit 43,2 min de budget ([détail](slo.md#les-slo-des-conteneurs)). Au-dessus du tableau, trois repères : le nombre de conteneurs joignables, le nombre sous l'objectif, et le conteneur au budget le plus entamé. Le lien « détail dans Grafana » ouvre le tableau « SLO des conteneurs ».
 
 Une ligne par conteneur, triées par priorité : les conteneurs injoignables d'abord, puis ceux qui ont le moins de budget, puis l'ordre alphabétique.
 
@@ -125,11 +141,11 @@ Il est lui-même supervisé :
 
 Recettes courantes, toutes dans `app.js` :
 
-- **Changer une requête** : chaque section a sa fonction `load…` (`loadAvailability`, `loadInfra`, `loadAlerts`, `loadChaos`) ; les requêtes PromQL y sont en clair.
+- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadAvailability`, `loadInfra`, `loadAlerts`, `loadChaos`) ; les requêtes PromQL y sont en clair.
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart" id="chart-x">` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
-- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:conteneurs:objectif` dans [`slo-conteneurs.yml`](../apps/prometheus/rules/slo-conteneurs.yml).
-- **Seuils de couleur** : `BURN_ALERT` (14,4) pour le burn rate en rouge, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
+- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) et `slo:conteneurs:objectif` dans [`slo-conteneurs.yml`](../apps/prometheus/rules/slo-conteneurs.yml).
+- **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
 
@@ -137,7 +153,7 @@ Les fichiers sont montés : après une modification, redéployez (voir [Exploita
 
 Pour que les graphiques aient du recul dès l'installation, Prometheus contient **90 jours d'historique simulé**. Ces données sont fausses mais réalistes : journées de bureau et nuits calmes, week-ends, croissance du trafic, déploiements, bruit de fond d'erreurs (0,05 % des appels, comme le générateur réel), et une série d'incidents datés. Les données réelles prennent le relais à la fin de l'historique : le budget, les alertes et les courbes se raccordent sans rupture.
 
-Ce qui est simulé : les séries utilisées par ce tableau de bord et par le tableau « SLO des conteneurs » de Grafana, plus le trafic de demo-flask.
+Ce qui est simulé : les séries utilisées par ce tableau de bord et par les tableaux « SLO de l'infrastructure » et « SLO des conteneurs » de Grafana, plus le trafic de demo-flask.
 
 | Série | Contenu |
 | --- | --- |
@@ -167,7 +183,7 @@ Dates relatives à la génération : le jour J est celui du lancement du script.
 | J−5, 13:30 | 9 min | Site Pilat lent | Sonde du site à 1,6 s, `SiteLent` |
 | J−2, 22:10 | 4 min | Redémarrage de Loki | Sonde Loki en échec |
 
-S'y ajoutent trois déploiements de routine (J−75, J−40 et J−17, à 11:00). À la fin de l'historique, tous les conteneurs tiennent leur SLO ; demo-flask, touché par la plupart des incidents, a le budget le plus entamé.
+S'y ajoutent trois déploiements de routine (J−75, J−40 et J−17, à 11:00). À la fin de l'historique, tous les conteneurs tiennent leur SLO ; demo-flask, touché par la plupart des incidents, a le budget le plus entamé. Le SLO global additionne les défauts de tous les conteneurs : son budget est plus entamé que celui de chacun.
 
 ### Régénérer l'historique
 
@@ -195,6 +211,6 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | La page ne s'ouvre pas | Conteneur arrêté | `docker ps --filter name=sre-dashboard`, `docker logs sre-dashboard` |
 | Une carte affiche « Données indisponibles » | La source (Prometheus, Alertmanager…) ne répond pas | `curl -s localhost:8090/api/prom/query?query=up` dans la VM |
 | Un conteneur manque dans Services et conteneurs | Pas de sonde ni de job de collecte pour lui, ou label `conteneur` mal extrait | Requête `slo:conteneur_sli:ratio_rate5m` dans Prometheus ; ajoutez sa sonde dans [`prometheus.yml`](../apps/prometheus/prometheus.yml) |
-| Colonnes SLI 30 j et Budget à « — » | Règles `slo-conteneurs-30j` pas encore évaluées (toutes les 5 min) | Requête `slo:conteneur_budget_restant:minutes` dans Prometheus |
+| Budget ou SLI 30 j à « — » | Règles `slo-infra-30j` ou `slo-conteneurs-30j` pas encore évaluées (toutes les 5 min) | Requêtes `slo:infra_budget_restant:minutes` et `slo:conteneur_budget_restant:minutes` dans Prometheus |
 | SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#les-slo-des-conteneurs) |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |
