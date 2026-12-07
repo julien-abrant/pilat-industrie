@@ -1,2 +1,5 @@
 .vscode
 .vagrant
+
+# Journaux (déploiements, vagrant up, terraform apply)
+*.log
