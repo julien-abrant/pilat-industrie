@@ -525,79 +525,124 @@ async function loadGolden() {
   });
 }
 
-const PROBE_NAMES = {
-  'http://pilat-web/': 'Site Pilat Industries',
-  'http://portail:8000/healthz': 'Portail',
-  'http://demo-flask:5000/health': 'demo-flask',
-  'http://grafana:3000/api/health': 'Grafana',
-  'http://glpi/': 'GLPI',
-  'http://uptime-kuma:3001/': 'Uptime Kuma',
-  'http://mailpit:8025/': 'Mailpit',
-  'http://prometheus:9090/-/healthy': 'Prometheus',
-  'http://alertmanager:9093/-/healthy': 'Alertmanager',
-  'http://loki:3100/ready': 'Loki',
-  'http://tempo:3200/ready': 'Tempo',
-  'http://toxiproxy:8474/version': 'Toxiproxy',
-  'http://sre-dashboard:8090/healthz': 'Tableau SRE',
+// --- Services et conteneurs : SLO de disponibilité de chacun des 20 conteneurs -------------
+// Même définition que apps/prometheus/rules/slo-conteneurs.yml : sonde HTTP ou TCP quand le
+// conteneur en a une, sinon réussite de la collecte Prometheus (up). fenetre = null : valeur instantanée.
+function dispoExpr(fenetre) {
+  const f = (sel) => (fenetre ? `avg_over_time(${sel}[${fenetre}])` : sel);
+  return `max by (conteneur) (label_replace(${f('probe_success{job=~"blackbox-http|blackbox-tcp"}')}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`
+    + ` or max by (conteneur) (label_replace(label_replace(${f('up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}')}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))`;
+}
+
+const NOMS = {
+  'pilat-web': 'Site Pilat Industries', portail: 'Portail', 'demo-flask': 'demo-flask', grafana: 'Grafana',
+  glpi: 'GLPI', 'glpi-db': 'Base GLPI (MariaDB)', 'uptime-kuma': 'Uptime Kuma', mailpit: 'Mailpit',
+  prometheus: 'Prometheus', alertmanager: 'Alertmanager', loki: 'Loki', tempo: 'Tempo', toxiproxy: 'Toxiproxy',
+  'sre-dashboard': 'Tableau SRE', 'node-exporter': 'node-exporter', cadvisor: 'cAdvisor',
+  'nginx-exporter': 'nginx-exporter', 'otel-collector': 'OTel Collector', alloy: 'Alloy', 'blackbox-exporter': 'Blackbox exporter',
 };
+const COLLECTE = ['node-exporter', 'cadvisor', 'nginx-exporter', 'otel-collector', 'alloy', 'blackbox-exporter'];
+const SOURCE = (c) => (c === 'glpi-db' ? 'sonde TCP 3306' : COLLECTE.includes(c) ? 'collecte Prometheus' : 'sonde HTTP');
+
+function octets(v) {
+  if (v >= 1024 ** 3) return `${num(v / 1024 ** 3, 1)} Go`;
+  return `${num(v / 1024 ** 2, 0)} Mo`;
+}
 
 async function loadAvailability() {
   const r = RANGES[rangeKey];
   const cellStep = Math.max(r.step, Math.round(r.seconds / 48));
-  const [now, uptime, latency, history] = await Promise.all([
-    prom('probe_success{job="blackbox-http"}'),
-    prom(`avg_over_time(probe_success{job="blackbox-http"}[${r.seconds}s])`),
-    prom('probe_duration_seconds{job="blackbox-http"}'),
-    promRange(`avg_over_time(probe_success{job="blackbox-http"}[${cellStep}s])`, cellStep),
+  const parC = (res, cle = 'conteneur') => Object.fromEntries(res.map((s) => [s.metric[cle], Number(s.value[1])]));
+  const [now, periode, history, sli30, restant, burn, latence, cpu, mem, meta] = await Promise.all([
+    prom(dispoExpr(null)),
+    prom(dispoExpr(`${r.seconds}s`)),
+    promRange(dispoExpr(`${cellStep}s`), cellStep),
+    prom('slo:conteneur_sli:ratio_rate30d'),
+    prom('slo:conteneur_budget_restant:minutes'),
+    prom('slo:conteneur_burn_rate:1h'),
+    prom(`max by (conteneur) (label_replace(avg_over_time(probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"}[${r.window}]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`),
+    prom(`sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[${r.seconds}s])) * 100`),
+    prom('sum by (name) (container_memory_working_set_bytes{name!=""})'),
+    prom('max by (name, container_label_pilat_category) (container_last_seen{name!=""})'),
   ]);
-  const byInst = (res) => Object.fromEntries(res.map((s) => [s.metric.instance, Number(s.value[1])]));
-  const nowMap = byInst(now);
-  const upMap = byInst(uptime);
-  const latMap = byInst(latency);
-  const histMap = Object.fromEntries(history.map((s) => [s.metric.instance, s.points]));
+  const nowMap = parC(now); const perMap = parC(periode); const sliMap = parC(sli30);
+  const resMap = parC(restant); const burnMap = parC(burn); const latMap = parC(latence);
+  const cpuMap = parC(cpu, 'name'); const memMap = parC(mem, 'name');
+  const catMap = Object.fromEntries(meta.map((s) => [s.metric.name, s.metric.container_label_pilat_category]));
+  const histMap = Object.fromEntries(history.map((s) => [s.metric.conteneur, s.points]));
+  const budgetTotal = (1 - SLO_TARGET) * 43200;
+
+  const conteneurs = Object.keys({ ...nowMap, ...perMap });
+  const down = conteneurs.filter((c) => nowMap[c] !== 1);
+  const sousObjectif = conteneurs.filter((c) => resMap[c] !== undefined && resMap[c] <= 0);
+  // Priorité : en panne, puis le budget le plus entamé, puis l'ordre alphabétique
+  conteneurs.sort((a, b) => ((nowMap[a] === 1) - (nowMap[b] === 1))
+    || ((resMap[a] ?? budgetTotal) - (resMap[b] ?? budgetTotal))
+    || (NOMS[a] || a).localeCompare(NOMS[b] || b));
 
   const card = $('#availability');
   card.replaceChildren();
-  const head = htmlEl('div', 'avail-row head', null, card);
-  ['État', 'Sonde', 'Dispo.', 'Latence', 'Historique de la période'].forEach((t, i) => {
-    const c = htmlEl('span', i === 2 || i === 3 ? 'num' : null, t, head);
-    if (i === 4) c.style.paddingLeft = '2px';
-  });
+  const resume = htmlEl('div', 'avail-summary', null, card);
+  badge(resume, down.length ? 'critical' : 'good', down.length
+    ? `${down.length} conteneur(s) injoignable(s) sur ${conteneurs.length}` : `${conteneurs.length} conteneurs joignables`);
+  badge(resume, sousObjectif.length ? 'warning' : 'good', sousObjectif.length
+    ? `${sousObjectif.length} sous l'objectif de 30 jours` : 'Tous tiennent leur SLO de 30 jours');
+  const plusBas = conteneurs.find((c) => resMap[c] !== undefined && resMap[c] < budgetTotal);
+  if (plusBas) htmlEl('span', 'muted', `Budget le plus entamé : ${NOMS[plusBas] || plusBas}, ${num(resMap[plusBas], 1)} min restantes`, resume);
 
-  const instances = Object.keys(nowMap).sort((a, b) => (nowMap[a] - nowMap[b]) || (PROBE_NAMES[a] || a).localeCompare(PROBE_NAMES[b] || b));
+  const head = htmlEl('div', 'avail-row head', null, card);
+  ['Conteneur', 'Dispo. période', 'SLI 30 j', 'Budget', 'Burn 1 h', 'Latence', 'CPU', 'Mémoire', 'Historique de la période']
+    .forEach((t, i) => htmlEl('span', i > 0 && i < 8 ? `num col-${i}` : null, t, head));
+
   const t1 = Math.floor(Date.now() / 1000);
   const t0 = t1 - r.seconds;
-  let down = 0;
-  for (const inst of instances) {
-    const ok = nowMap[inst] === 1;
-    if (!ok) down++;
+  const pct = (v, d) => (v === undefined ? '—' : `${num(v * 100, d)} %`);
+  for (const c of conteneurs) {
+    const ok = nowMap[c] === 1;
     const row = htmlEl('div', 'avail-row', null, card);
-    const name = htmlEl('div', null, null, row);
-    badge(name, ok ? 'good' : 'critical', PROBE_NAMES[inst] || inst).classList.add('avail-name');
-    htmlEl('span', 'avail-url', inst, row);
-    const up = upMap[inst];
-    htmlEl('span', 'num', up === undefined ? '—' : `${num(up * 100, 2)} %`, row);
-    const lat = latMap[inst];
-    htmlEl('span', 'num', lat === undefined ? '—' : `${num(lat * 1000, 0)} ms`, row);
+    const name = htmlEl('div', 'avail-cell-name', null, row);
+    badge(name, ok ? 'good' : 'critical', NOMS[c] || c).classList.add('avail-name');
+    htmlEl('div', 'avail-url', `${c} · ${catMap[c] || '—'} · ${SOURCE(c)}`, name);
 
-    // Bandeau : 48 cases sur la période, couleur de statut + infobulle
+    htmlEl('span', 'num col-1', pct(perMap[c], 2), row);
+    const sli = htmlEl('span', 'num col-2', pct(sliMap[c], 3), row);
+    if (sliMap[c] !== undefined && sliMap[c] < SLO_TARGET) sli.classList.add('below');
+
+    const b = htmlEl('div', 'num col-3 budget-cell', null, row);
+    const res = resMap[c];
+    htmlEl('span', null, res === undefined ? '—' : `${num(res, 1)} min`, b);
+    const meter = htmlEl('div', 'meter small', null, b);
+    const fill = htmlEl('div', 'meter-fill', null, meter);
+    const ratio = res === undefined ? 0 : Math.max(0, Math.min(1, res / budgetTotal));
+    fill.style.width = `${ratio * 100}%`;
+    if (res !== undefined && res <= 0) fill.classList.add('critical');
+    else if (ratio < 0.25) fill.classList.add('warning');
+
+    const bu = burnMap[c];
+    const burnCell = htmlEl('span', 'num col-4', bu === undefined ? '—' : `× ${num(bu, bu < 10 ? 1 : 0)}`, row);
+    if (bu >= BURN_ALERT) burnCell.classList.add('below');
+    htmlEl('span', 'num col-5', latMap[c] === undefined ? '—' : `${num(latMap[c] * 1000, 0)} ms`, row);
+    htmlEl('span', 'num col-6', cpuMap[c] === undefined ? '—' : `${num(cpuMap[c], cpuMap[c] < 10 ? 1 : 0)} %`, row);
+    htmlEl('span', 'num col-7', memMap[c] === undefined ? '—' : octets(memMap[c]), row);
+
+    // Frise : 48 cases sur la période, couleur de statut + infobulle
     const strip = htmlEl('div', 'strip', null, row);
     strip.setAttribute('role', 'img');
-    strip.setAttribute('aria-label', `Historique de disponibilité de ${PROBE_NAMES[inst] || inst}`);
-    const pts = histMap[inst] || [];
+    strip.setAttribute('aria-label', `Historique de disponibilité de ${NOMS[c] || c}`);
+    const pts = histMap[c] || [];
     for (let i = 0; i < 48; i++) {
       const a = t0 + (i * r.seconds) / 48;
-      const b = a + r.seconds / 48;
-      const inCell = pts.filter(([t, v]) => t > a && t <= b && v !== null).map(([, v]) => v);
+      const e = a + r.seconds / 48;
+      const inCell = pts.filter(([t, v]) => t > a && t <= e && v !== null).map(([, v]) => v);
       const v = inCell.length ? inCell.reduce((s, x) => s + x, 0) / inCell.length : null;
       const cell = htmlEl('span', `cell ${v === null ? '' : v >= 0.999 ? 'good' : v >= 0.9 ? 'warning' : 'critical'}`, null, strip);
       cell.addEventListener('pointermove', (ev) => showTooltip(ev.clientX, ev.clientY,
-        `${timeLabel(a, true)} → ${timeLabel(b, false)}`,
+        `${timeLabel(a, true)} → ${timeLabel(e, false)}`,
         [{ value: v === null ? 'pas de données' : `${num(v * 100, 1)} %`, name: v === null ? '' : 'disponible' }]));
       cell.addEventListener('pointerleave', hideTooltip);
     }
   }
-  return { total: instances.length, down };
+  return { total: conteneurs.length, down: down.length };
 }
 
 async function loadInfra() {
@@ -706,7 +751,7 @@ function setGlobalStatus({ alerts, probes, slo, chaos }) {
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
   if (probes.down > 0 || critical > 0) {
     level = 'critical';
-    label = probes.down > 0 ? `Incident : ${probes.down} service(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
+    label = probes.down > 0 ? `Incident : ${probes.down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
   } else if (slo.restant !== null && slo.restant <= 0) {
     level = 'warning';
     label = 'Budget d\'erreur épuisé';
@@ -738,7 +783,7 @@ async function refresh() {
   const [alerts, slo, probes, chaos] = await Promise.all([
     safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
     safe(loadSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
-    safe(loadAvailability(), $('#availability'), 'Disponibilité des services'),
+    safe(loadAvailability(), $('#availability'), 'Services et conteneurs'),
     safe(loadChaos(), null),
     safe(loadGolden(), $('#chart-traffic'), 'Trafic'),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),

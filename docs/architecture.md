@@ -119,7 +119,7 @@ Les 20 conteneurs sont rangés en six catégories, celles qu'affiche le portail.
 | `pilat-web` | Applications | Site vitrine de Pilat Industries, plus `stub_status` sur 8080 interne | 80 | nginx 1.27-alpine | [`apps/site-pilat/`](../apps/site-pilat/) |
 | `portail` | Applications | Liste en direct des outils, lue dans les labels Docker | 8000 | python 3.12-alpine | [`apps/portail/`](../apps/portail/) |
 | `demo-flask` | Applications | API de démo instrumentée OpenTelemetry | 5000 | construite sur place | [`apps/demo-flask/`](../apps/demo-flask/) |
-| `prometheus` | Supervision | Métriques, 13 jobs de collecte, réception remote write (Tempo, k6), 8 règles d'alerte, règles SLO | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
+| `prometheus` | Supervision | Métriques, 14 jobs de collecte, réception remote write (Tempo, k6), 9 règles d'alerte, règles SLO | 9090 | v3.16.0 | [`apps/prometheus/`](../apps/prometheus/) |
 | `alertmanager` | Supervision | Routage des alertes vers Mailpit | 9093 | v0.35.1 | [`apps/alertmanager/`](../apps/alertmanager/) |
 | `grafana` | Supervision | Tableaux de bord, logs et traces | 3000 | 13.2.7 | [`apps/grafana/`](../apps/grafana/) |
 | `mailpit` | Supervision | Boîte mail de test | 8025, SMTP 1025 | v1.34.1 | variables `MP_*` |
@@ -127,7 +127,7 @@ Les 20 conteneurs sont rangés en six catégories, celles qu'affiche le portail.
 | `sre-dashboard` | Supervision | Tableau de bord SRE maison : SLO, golden signals, disponibilité, infra, alertes ([guide](sre-dashboard.md)) | 8090 | python 3.12-alpine | [`apps/sre-dashboard/`](../apps/sre-dashboard/) |
 | `node-exporter` | Collecte | Métriques de la VM, sur le réseau de l'hôte | 9100 | v1.13.1 | options `command` |
 | `cadvisor` | Collecte | Métriques des conteneurs | 8081 | v0.55.1 | options `command` |
-| `blackbox-exporter` | Collecte | Sondes HTTP des applications | 9115 | v0.30.0 | [`apps/blackbox-exporter/`](../apps/blackbox-exporter/) |
+| `blackbox-exporter` | Collecte | Sondes HTTP des applications, sonde TCP de la base GLPI | 9115 | v0.30.0 | [`apps/blackbox-exporter/`](../apps/blackbox-exporter/) |
 | `nginx-exporter` | Collecte | Métriques nginx du site | 9113 | 1.5.4 | options `command` |
 | `alloy` | Collecte | Logs Docker vers Loki | 12345 | v1.22.0 | [`apps/alloy/`](../apps/alloy/) |
 | `otel-collector` | Collecte | Entrée OTLP, aiguillage vers Tempo, Loki, Prometheus | 4317 gRPC, 4318 HTTP | contrib 0.166.0 | [`apps/otel-collector/`](../apps/otel-collector/) |
@@ -147,14 +147,14 @@ Deux liens ne sont pas tracés : Prometheus lit aussi les métriques de demo-fla
 
 | Signal | Chemin | Configuration |
 | --- | --- | --- |
-| Métriques | Exporters et OTel Collector → Prometheus (13 jobs, collecte par interrogation ; Tempo et k6 écrivent en remote write) | [`apps/prometheus/prometheus.yml`](../apps/prometheus/prometheus.yml) |
+| Métriques | Exporters et OTel Collector → Prometheus (14 jobs, collecte par interrogation ; Tempo et k6 écrivent en remote write) | [`apps/prometheus/prometheus.yml`](../apps/prometheus/prometheus.yml) |
 | Logs | Alloy lit les logs Docker ; demo-flask envoie les siens en OTLP → Loki | [`apps/alloy/config.alloy`](../apps/alloy/config.alloy), [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml) |
 | Traces | demo-flask → OTel Collector → Tempo | [`apps/otel-collector/config.yaml`](../apps/otel-collector/config.yaml), [`apps/tempo/tempo.yaml`](../apps/tempo/tempo.yaml) |
 | Alertes | Prometheus → Alertmanager → Mailpit (SMTP `mailpit:1025`) | [`apps/prometheus/rules/alerts.yml`](../apps/prometheus/rules/alerts.yml), [`apps/alertmanager/alertmanager.yml`](../apps/alertmanager/alertmanager.yml) |
 
-Les 8 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve` (dans `alerts.yml`), et `SLOBudgetBrule`, l'alerte de burn rate du [SLO de demo-flask](slo.md) (dans `slo-demo-flask.yml`).
+Les 9 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CPUElevee`, `MemoireFaible`, `DisquePresquePlein`, `FlaskTauxErreurEleve` (dans `alerts.yml`), et `SLOBudgetBrule`, l'alerte de burn rate du [SLO de demo-flask](slo.md) (dans `slo-demo-flask.yml`), et `BudgetConteneurEpuise`, quand un conteneur a épuisé son budget de disponibilité sur 30 jours ([SLO des conteneurs](slo.md#les-slo-des-conteneurs), dans `slo-conteneurs.yml`).
 
-Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO demo-flask » est dans le dossier SRE Pilat.
+Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO demo-flask » et « SLO des conteneurs » sont dans le dossier SRE Pilat.
 
 Le [tableau de bord SRE](sre-dashboard.md) (port 8090) lit les mêmes sources que Grafana, Prometheus et Alertmanager, ainsi que l'état des tests de panne. Il les résume sur une seule page : SLO, golden signals, disponibilité, infrastructure, alertes.
 

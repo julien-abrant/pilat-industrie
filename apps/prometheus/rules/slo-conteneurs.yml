@@ -1,0 +1,76 @@
+# SLO de disponibilité de chaque conteneur de SRV-PILAT — explications dans docs/slo.md
+#
+#   SLI      part du temps où le conteneur répond, mesurée avec le meilleur signal disponible :
+#              - sonde HTTP Blackbox (job blackbox-http) pour les 13 applications web ;
+#              - sonde TCP Blackbox (job blackbox-tcp) pour glpi-db (MariaDB, port 3306) ;
+#              - collecte Prometheus réussie (up) pour node-exporter, cadvisor, nginx-exporter,
+#                otel-collector, alloy et blackbox-exporter.
+#   SLO      99,9 % sur 30 jours glissants, pour chaque conteneur
+#   Budget   43,2 min d'indisponibilité par conteneur et par période de 30 jours
+#
+# Toutes les séries portent un seul label, conteneur (nom du conteneur Docker), tiré de
+# l'URL sondée ou du job de collecte par label_replace : les données historiques des
+# sondes, sans ce label, sont donc reprises telles quelles.
+# Le SLO de demo-flask (slo-demo-flask.yml) reste le SLO détaillé, mesuré par requête.
+
+groups:
+  - name: slo-conteneurs
+    interval: 30s
+    rules:
+      - record: slo:conteneurs:objectif
+        expr: vector(0.999)
+
+      - record: slo:conteneur_sli:ratio_rate5m
+        expr: |
+            max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[5m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[5m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+
+      - record: slo:conteneur_sli:ratio_rate1h
+        expr: |
+            max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1h]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1h]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+
+      - record: slo:conteneur_burn_rate:5m
+        expr: (1 - slo:conteneur_sli:ratio_rate5m) / (1 - scalar(slo:conteneurs:objectif))
+
+      - record: slo:conteneur_burn_rate:1h
+        expr: (1 - slo:conteneur_sli:ratio_rate1h) / (1 - scalar(slo:conteneurs:objectif))
+
+  # Fenêtre de 30 jours : calcul plus lourd, évalué toutes les 5 minutes
+  - name: slo-conteneurs-30j
+    interval: 5m
+    rules:
+      - record: slo:conteneur_sli:ratio_rate30d
+        expr: |
+            max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[30d]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[30d]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+
+      # Minutes d'indisponibilité sur 30 jours : somme, minute par minute, de la part de
+      # sondes en échec sur 5 min (même méthode que le budget de demo-flask).
+      - record: slo:conteneur_budget_consomme:minutes
+        expr: |
+          sum_over_time(
+            (1 - (
+            max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[5m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+            or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[5m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+            ))[30d:1m]
+          )
+
+      - record: slo:conteneur_budget_restant:minutes
+        expr: (1 - scalar(slo:conteneurs:objectif)) * 43200 - slo:conteneur_budget_consomme:minutes
+
+      - record: slo:conteneur_budget_restant:ratio
+        expr: slo:conteneur_budget_restant:minutes / ((1 - scalar(slo:conteneurs:objectif)) * 43200)
+
+  - name: slo-conteneurs-alertes
+    rules:
+      - alert: BudgetConteneurEpuise
+        expr: slo:conteneur_budget_restant:minutes <= 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.conteneur }} a épuisé son budget d'indisponibilité sur 30 jours"
+          description: >-
+            {{ $labels.conteneur }} a été indisponible plus de 43,2 minutes sur les 30 derniers
+            jours : son SLO de 99,9 % n'est plus tenu. Tableau de bord SRE, section Services et conteneurs.

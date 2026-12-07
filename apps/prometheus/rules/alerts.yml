@@ -15,7 +15,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "La sonde HTTP {{ $labels.instance }} échoue depuis 2 minutes"
+          summary: "La sonde {{ $labels.instance }} échoue depuis 2 minutes"
 
       - alert: SiteLent
         expr: probe_duration_seconds{instance="http://pilat-web/"} > 1

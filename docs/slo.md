@@ -1,8 +1,8 @@
 [Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md) · [Tableau de bord SRE](sre-dashboard.md)
 
-# SRV-PILAT — SLO de demo-flask
+# SRV-PILAT — SLO de demo-flask et des conteneurs
 
-Ce guide présente l'engagement de disponibilité (SLO) de l'API demo-flask : comment il se mesure, comment le lire dans Grafana, comment il alerte, et comment le vérifier en cassant volontairement l'application.
+Ce guide présente l'engagement de disponibilité (SLO) de l'API demo-flask : comment il se mesure, comment le lire dans Grafana, comment il alerte, et comment le vérifier en cassant volontairement l'application. Il présente aussi le [SLO de disponibilité de chacun des 20 conteneurs](#les-slo-des-conteneurs), plus simple, qui couvre tout SRV-PILAT.
 
 ## Sommaire
 
@@ -13,6 +13,7 @@ Ce guide présente l'engagement de disponibilité (SLO) de l'API demo-flask : co
 - [L'alerte à deux fenêtres](#lalerte-à-deux-fenêtres)
 - [Le tableau de bord](#le-tableau-de-bord)
 - [Vérifier : casser l'application volontairement](#vérifier--casser-lapplication-volontairement)
+- [Les SLO des conteneurs](#les-slo-des-conteneurs)
 - [Modifier le SLO](#modifier-le-slo)
 - [Fichiers](#fichiers)
 
@@ -191,6 +192,54 @@ Avec `TAUX=1`, `/health` échoue aussi : l'alerte `SondeHTTPEnEchec` de Promethe
 
 Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client. demo-flask ne renvoie pas de 5xx, et la sonde Blackbox joint demo-flask directement, sans passer par Toxiproxy : le SLI ne bouge pas.
 
+## Les SLO des conteneurs
+
+demo-flask a un SLO détaillé, mesuré requête par requête. Les autres conteneurs n'ont pas de trafic à compter, mais ils doivent aussi répondre. Chacun des **20 conteneurs** a donc son propre SLO de disponibilité :
+
+- **SLI** : la part du temps où le conteneur répond ;
+- **SLO** : 99,9 % sur 30 jours glissants ;
+- **Budget** : 43,2 min d'indisponibilité par conteneur et par période de 30 jours.
+
+Le SLI utilise le meilleur signal disponible pour chaque conteneur :
+
+| Signal | Conteneurs | Série |
+| --- | --- | --- |
+| Sonde HTTP Blackbox, toutes les 15 s | Les 13 applications web (demo-flask, portail, GLPI, Grafana, Loki…) | `probe_success{job="blackbox-http"}` |
+| Sonde TCP Blackbox sur le port 3306 | glpi-db (MariaDB, qui ne parle pas HTTP) | `probe_success{job="blackbox-tcp"}` |
+| Collecte Prometheus réussie | node-exporter, cadvisor, nginx-exporter, otel-collector, alloy, blackbox-exporter | `up` |
+
+Les règles sont dans [apps/prometheus/rules/slo-conteneurs.yml](../apps/prometheus/rules/slo-conteneurs.yml). Toutes les séries portent un seul label, `conteneur`, le nom du conteneur Docker. Il est tiré de l'URL sondée ou du nom du job par `label_replace` :
+
+```promql
+# slo:conteneur_sli:ratio_rate1h
+max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1h]),
+  "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
+or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1h]),
+  "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
+```
+
+| Série | Contenu |
+| --- | --- |
+| `slo:conteneur_sli:ratio_rate5m`, `…1h`, `…30d` | SLI sur 5 min, 1 h et 30 jours |
+| `slo:conteneur_burn_rate:5m`, `…1h` | Burn rate, même définition que pour demo-flask |
+| `slo:conteneur_budget_consomme:minutes` | Minutes d'indisponibilité sur 30 jours : somme, minute par minute, de la part de sondes en échec sur 5 min |
+| `slo:conteneur_budget_restant:minutes`, `…:ratio` | Budget restant, en minutes et en part des 43,2 min |
+
+L'alerte `BudgetConteneurEpuise` (warning) se déclenche quand un conteneur a épuisé son budget depuis 5 minutes. Les pannes en cours sont déjà signalées par `CibleInjoignable` et `SondeHTTPEnEchec` : il n'y a pas d'alerte de burn rate par conteneur.
+
+**Où le lire** :
+
+- dans le [tableau de bord SRE](sre-dashboard.md#services-et-conteneurs), section « Services et conteneurs » ;
+- dans Grafana, dossier **SRE Pilat**, tableau **SLO des conteneurs** : <http://srv-pilat.mshome.net:3000/d/sre-slo-conteneurs>. Il donne les compteurs (conteneurs suivis, injoignables, sous l'objectif), le SLO de chaque conteneur dans un tableau, une frise de disponibilité, puis le budget, le burn rate, le CPU et la mémoire de chaque conteneur.
+
+**Le vérifier** : dans la VM, `docker stop loki`, attendez 2 minutes, puis `docker start loki`. Loki passe en tête du tableau, en rouge, son burn rate sur 5 min dépasse 100, et son budget perd environ une minute par minute d'arrêt.
+
+**Limites** :
+
+- Une sonde voit le conteneur depuis le réseau, pas la qualité de ses réponses : un conteneur qui répond 200 avec des données fausses reste « disponible ».
+- Pour les six collecteurs, le SLI dépend aussi de Prometheus : quand Prometheus est arrêté, rien n'est mesuré, et ces minutes ne comptent ni pour ni contre.
+- L'[historique simulé](sre-dashboard.md#historique-simulé) ne contient que les sondes HTTP : glpi-db et les six collecteurs n'ont d'historique que depuis la mise en place de ce SLO.
+
 ## Modifier le SLO
 
 | Changement | Où |
@@ -198,6 +247,8 @@ Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client. demo-
 | Objectif (ex. 99,5 %) | `slo:demo_flask:objectif` dans [slo-demo-flask.yml](../apps/prometheus/rules/slo-demo-flask.yml) ; adapter aussi le seuil vert du panneau « SLI actuel » |
 | Seuils d'alerte | Règle `SLOBudgetBrule` (14,4 sur 1 h et 5 min). Le *SRE Workbook* ajoute souvent une alerte plus lente : burn rate > 6 sur 6 h et 30 min |
 | Bruit de fond d'erreurs | `TRAFFIC_ERROR_RATE` dans [terraform/app-demo-flask.tf](../terraform/app-demo-flask.tf) (0,0005 = 0,05 %) |
+| Objectif des conteneurs | `slo:conteneurs:objectif` dans [slo-conteneurs.yml](../apps/prometheus/rules/slo-conteneurs.yml) ; le tableau de bord SRE utilise `SLO_TARGET` d'[app.js](../apps/sre-dashboard/static/app.js), commun aux deux SLO |
+| Ajouter un conteneur au SLO | Son URL dans le job `blackbox-http` (ou `blackbox-tcp`) de [prometheus.yml](../apps/prometheus/prometheus.yml) : il apparaît tout seul. Son nom lisible va dans la table `NOMS` d'`app.js` |
 | Fenêtre de 30 jours | Règles `ratio_rate30d` et budget (`[30d]`, 43 200 = minutes en 30 jours), rétention `--storage.tsdb.retention.time` dans [app-prometheus.tf](../terraform/app-prometheus.tf) |
 
 Puis redéployez ([méthode](architecture.md#modifier-une-application)). Prometheus et Grafana sont recréés avec leur nouvelle configuration, sans perdre leurs données.
@@ -207,11 +258,13 @@ Puis redéployez ([méthode](architecture.md#modifier-une-application)). Prometh
 | Fichier | Rôle |
 | --- | --- |
 | [apps/prometheus/rules/slo-demo-flask.yml](../apps/prometheus/rules/slo-demo-flask.yml) | Objectif, SLI, burn rate, budget, alerte |
+| [apps/prometheus/rules/slo-conteneurs.yml](../apps/prometheus/rules/slo-conteneurs.yml) | SLO de disponibilité de chaque conteneur |
 | [apps/grafana/dashboards/sre-pilat/slo-demo-flask.json](../apps/grafana/dashboards/sre-pilat/slo-demo-flask.json) | Tableau de bord « SLO demo-flask » |
+| [apps/grafana/dashboards/sre-pilat/slo-conteneurs.json](../apps/grafana/dashboards/sre-pilat/slo-conteneurs.json) | Tableau de bord « SLO des conteneurs » |
 | [apps/grafana/provisioning/dashboards/dashboards.yaml](../apps/grafana/provisioning/dashboards/dashboards.yaml) | Dossiers SRV-PILAT et SRE Pilat |
 | [apps/demo-flask/app.py](../apps/demo-flask/app.py) | Générateur de trafic (`TRAFFIC_ERROR_RATE`) et mode panne (`/chaos`) |
 | [apps/k6/scenarios/panne.js](../apps/k6/scenarios/panne.js) | Scénario qui active le mode panne : `charge panne api` |
-| [terraform/app-prometheus.tf](../terraform/app-prometheus.tf) | Rétention de 30 jours |
+| [terraform/app-prometheus.tf](../terraform/app-prometheus.tf) | Rétention de 100 jours |
 
 ---
 

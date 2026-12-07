@@ -23,7 +23,7 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | Bandeau du haut | Tout va-t-il bien, là, maintenant ? | Alertes, sondes, burn rate, mode panne |
 | Engagement de service | Le SLO de demo-flask est-il tenu ? Combien de marge reste-t-il ? | Règles SLO de Prometheus ([SLO](slo.md)) |
 | Signaux clés | Comment se porte demo-flask : trafic, erreurs, latence, saturation ? | Métriques OpenTelemetry et cAdvisor |
-| Disponibilité des services | Quels outils répondent, et lesquels ont flanché sur la période ? | Sondes Blackbox (job `blackbox-http`) |
+| Services et conteneurs | Les 20 conteneurs répondent-ils ? Lequel a le plus entamé son budget ? | SLO des conteneurs ([SLO](slo.md#les-slo-des-conteneurs)), sondes Blackbox, cAdvisor |
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
 | Alertes | Qu'est-ce qui est en cours, et quand les alertes se sont-elles déclenchées ? | Alertmanager, série `ALERTS` |
 
@@ -76,15 +76,24 @@ Les quatre « golden signals » du SRE, sur la période choisie :
 
 `/slow` attend volontairement 1 à 3 s : sa latence p95 haute est normale. Les couleurs suivent la route et ne changent jamais d'une actualisation à l'autre.
 
-### Disponibilité des services
+### Services et conteneurs
 
-Une ligne par cible de Blackbox (toutes les 15 s), les services en échec en premier. Chaque ligne donne :
+Chacun des 20 conteneurs de SRV-PILAT a son SLO de disponibilité : 99,9 % sur 30 jours, soit 43,2 min de budget ([détail](slo.md#les-slo-des-conteneurs)). Au-dessus du tableau, trois repères : le nombre de conteneurs joignables, le nombre sous l'objectif, et le conteneur au budget le plus entamé. Le lien « détail dans Grafana » ouvre le tableau « SLO des conteneurs ».
 
-- l'état actuel ;
-- l'URL sondée ;
-- la disponibilité sur la période ;
-- la durée de la dernière sonde ;
-- une frise de 48 cases. Chaque case couvre 1/48 de la période et se colore selon la part de sondes réussies : verte à partir de 99,9 %, jaune à partir de 90 %, rouge en dessous, vide sans données. Survolez une case pour voir son heure et sa disponibilité.
+Une ligne par conteneur, triées par priorité : les conteneurs injoignables d'abord, puis ceux qui ont le moins de budget, puis l'ordre alphabétique.
+
+| Colonne | Contenu |
+| --- | --- |
+| Conteneur | État actuel, nom lisible, puis nom Docker, catégorie du portail et source de la mesure (sonde HTTP, sonde TCP ou collecte Prometheus) |
+| Dispo. période | Disponibilité sur la période choisie |
+| SLI 30 j | Disponibilité sur 30 jours, en rouge sous 99,9 % |
+| Budget | Minutes restantes sur 43,2, avec une petite jauge |
+| Burn 1 h | Vitesse de consommation du budget sur la dernière heure, en rouge à partir de 14,4 |
+| Latence | Durée moyenne de la sonde (rien pour les collecteurs) |
+| CPU, Mémoire | Consommation actuelle du conteneur (cAdvisor) |
+| Historique | Une frise de 48 cases. Chaque case couvre 1/48 de la période et se colore selon la disponibilité : verte à partir de 99,9 %, jaune à partir de 90 %, rouge en dessous, vide sans données. Survolez une case pour voir son heure et sa disponibilité |
+
+Sur un écran étroit, les colonnes Dispo. période et Latence disparaissent d'abord, puis Burn 1 h, CPU et Mémoire.
 
 ### Infrastructure
 
@@ -148,8 +157,8 @@ Recettes courantes, toutes dans `app.js` :
 
 - **Changer une requête** : chaque section a sa fonction `load…` (`loadSlo`, `loadGolden`, `loadAvailability`, `loadInfra`, `loadAlerts`) ; les requêtes PromQL y sont en clair.
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart" id="chart-x">` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
-- **Nommer une sonde** : la table `PROBE_NAMES` associe chaque URL sondée à un nom lisible.
-- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:demo_flask:objectif` dans [`slo-demo-flask.yml`](../apps/prometheus/rules/slo-demo-flask.yml).
+- **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
+- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:demo_flask:objectif` dans [`slo-demo-flask.yml`](../apps/prometheus/rules/slo-demo-flask.yml) et `slo:conteneurs:objectif` dans [`slo-conteneurs.yml`](../apps/prometheus/rules/slo-conteneurs.yml).
 - **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
@@ -169,7 +178,7 @@ Ce qui est simulé : les séries utilisées par ce tableau de bord et par le tab
 | `container_cpu_usage_seconds_total` | CPU des conteneurs |
 | `ALERTS` | Alertes déclenchées, avec les mêmes conditions et durées `for` que les règles |
 
-Les autres tableaux de Grafana (nginx, réseau, traces, k6) n'ont que des données réelles. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
+Les autres tableaux de Grafana (nginx, réseau, traces, k6) n'ont que des données réelles. Dans la section Services et conteneurs, glpi-db (sonde TCP) et les six collecteurs (`up`) n'ont pas d'historique simulé : leurs frises sont vides avant la mise en place du SLO des conteneurs, et leur SLI sur 30 jours ne porte que sur les données réelles. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
 
 ### Le scénario
 
@@ -217,5 +226,7 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | La page ne s'ouvre pas | Conteneur arrêté | `docker ps --filter name=sre-dashboard`, `docker logs sre-dashboard` |
 | Une carte affiche « Données indisponibles » | La source (Prometheus, Alertmanager…) ne répond pas | `curl -s localhost:8090/api/prom/query?query=up` dans la VM |
 | Les chiffres du SLO affichent « — » | Règles SLO pas encore évaluées (VM neuve, moins de 5 min de trafic) | Requête `slo:demo_flask_budget_restant:minutes` dans Prometheus |
+| Un conteneur manque dans Services et conteneurs | Pas de sonde ni de job de collecte pour lui, ou label `conteneur` mal extrait | Requête `slo:conteneur_sli:ratio_rate5m` dans Prometheus ; ajoutez sa sonde dans [`prometheus.yml`](../apps/prometheus/prometheus.yml) |
+| Colonnes SLI 30 j et Budget à « — » | Règles `slo-conteneurs-30j` pas encore évaluées (toutes les 5 min) | Requête `slo:conteneur_budget_restant:minutes` dans Prometheus |
 | SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#le-slo-de-demo-flask) |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |
