@@ -1,0 +1,85 @@
+# Sondes Uptime Kuma de SRV-PILAT, appliquées par :  kuma-sync   (dans la VM)
+# Uptime Kuma est sur le réseau pilat-apps : les URL utilisent les noms des conteneurs.
+#
+# Types utilisés : http (code 2xx attendu), keyword (texte attendu dans la page), port (TCP).
+# Chaque groupe devient un dossier dans Uptime Kuma.
+
+notification:
+  name: Mailpit (SMTP)
+  smtpHost: mailpit
+  smtpPort: 1025
+  smtpFrom: uptime-kuma@pilat.local
+  smtpTo: dsi@pilat.local
+
+# Valeurs appliquées à toutes les sondes (surchargeables sonde par sonde)
+defaults:
+  interval: 60        # secondes entre deux vérifications
+  retryInterval: 30   # secondes entre deux essais après un échec
+  maxretries: 2       # échecs tolérés avant de déclarer la sonde en panne
+  timeout: 10         # secondes
+
+groups:
+  Applications:
+    - name: Site Pilat Industries
+      type: keyword
+      url: http://pilat-web/
+      keyword: Pilat Industries
+    - name: Portail
+      url: http://portail:8000/healthz
+    - name: demo-flask
+      url: http://demo-flask:5000/health
+
+  Supervision:
+    - name: Grafana
+      url: http://grafana:3000/api/health
+    - name: Prometheus
+      url: http://prometheus:9090/-/healthy
+    - name: Alertmanager
+      url: http://alertmanager:9093/-/healthy
+    - name: Mailpit (webmail)
+      url: http://mailpit:8025/
+    - name: Mailpit (SMTP)
+      type: port
+      hostname: mailpit
+      port: 1025
+
+  Collecte:
+    - name: node-exporter
+      url: http://host.docker.internal:9100/metrics
+    - name: cAdvisor
+      url: http://cadvisor:8080/healthz
+    - name: Blackbox exporter
+      url: http://blackbox-exporter:9115/-/healthy
+    - name: nginx-exporter
+      type: keyword
+      url: http://nginx-exporter:9113/metrics
+      keyword: nginx_up 1
+    - name: Alloy
+      url: http://alloy:12345/-/ready
+    - name: OTel Collector
+      url: http://otel-collector:13133/
+    - name: OTel Collector (OTLP gRPC)
+      type: port
+      hostname: otel-collector
+      port: 4317
+
+  Stockage:
+    - name: Loki
+      url: http://loki:3100/ready
+    - name: Tempo
+      url: http://tempo:3200/ready
+
+  Outils IT:
+    - name: GLPI
+      type: keyword
+      url: http://glpi/
+      keyword: GLPI
+    - name: Base GLPI (MariaDB)
+      type: port
+      hostname: glpi-db
+      port: 3306
+
+  # Seule l'API est sondée : les proxys sont faits pour tomber pendant les tests
+  Tests:
+    - name: Toxiproxy (API)
+      url: http://toxiproxy:8474/version

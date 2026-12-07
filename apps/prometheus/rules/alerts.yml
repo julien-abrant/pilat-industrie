@@ -1,0 +1,60 @@
+groups:
+  - name: srv-pilat
+    rules:
+      - alert: CibleInjoignable
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) ne répond plus à Prometheus"
+
+      - alert: SondeHTTPEnEchec
+        expr: probe_success == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "La sonde HTTP {{ $labels.instance }} échoue depuis 2 minutes"
+
+      - alert: SiteLent
+        expr: probe_duration_seconds{instance="http://pilat-web/"} > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Le site Pilat Industries répond en plus d'une seconde"
+
+      - alert: CPUElevee
+        expr: 100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100 > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU de SRV-PILAT au-dessus de 85 % ({{ $value | humanize }} %)"
+
+      - alert: MemoireFaible
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Moins de 10 % de mémoire disponible sur SRV-PILAT"
+
+      - alert: DisquePresquePlein
+        expr: node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay"} * 100 < 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Moins de 15 % d'espace libre sur / ({{ $value | humanize }} %)"
+
+      - alert: FlaskTauxErreurEleve
+        expr: |
+          sum(rate(traces_spanmetrics_calls_total{service="demo-flask", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[5m]))
+            / sum(rate(traces_spanmetrics_calls_total{service="demo-flask", span_kind="SPAN_KIND_SERVER"}[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Plus de 20 % de requêtes en erreur sur demo-flask"

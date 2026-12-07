@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portail SRV-PILAT</title>
+  <style>
+    :root {
+      --ink: #1f2328; --muted: #5b6168; --paper: #fbf8f3; --paper-alt: #f3ece1; --line: #e4d8c6;
+      --copper: #c07a2c; --copper-dark: #9a5f1e;
+      --ok: #2f7d4f; --ok-bg: #e3f1e8; --warn: #9a6400; --warn-bg: #fbf0d9; --ko: #b3261e; --ko-bg: #fbe3e1;
+      --serif: Georgia, "Times New Roman", serif;
+      --sans: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--sans); color: var(--ink); background: var(--paper); line-height: 1.5; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+    header { border-bottom: 1px solid var(--line); background: #fff; }
+    .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 0; flex-wrap: wrap; }
+    h1 { font-family: var(--serif); font-size: 1.6rem; margin: 0; }
+    h1 span { color: var(--copper); }
+    .meta { color: var(--muted); font-size: .9rem; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .summary { display: flex; gap: 8px; }
+    .pill { border-radius: 999px; padding: 2px 10px; font-size: .8rem; font-weight: 600; }
+    .pill.ok { background: var(--ok-bg); color: var(--ok); }
+    .pill.warn { background: var(--warn-bg); color: var(--warn); }
+    .pill.ko { background: var(--ko-bg); color: var(--ko); }
+    input[type=search] { padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; font: inherit; min-width: 220px; background: var(--paper); }
+    main { padding: 24px 0 48px; }
+    h2 { font-family: var(--serif); font-size: 1.15rem; margin: 28px 0 12px; display: flex; align-items: baseline; gap: 8px; }
+    h2 small { font-family: var(--sans); color: var(--muted); font-weight: 400; font-size: .85rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    .card { background: #fff; border: 1.5px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+    .card.down { border-color: var(--ko); }
+    .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .name { font-weight: 700; font-size: 1.02rem; word-break: break-word; }
+    .desc { color: var(--muted); font-size: .9rem; margin: 0; min-height: 1.4em; }
+    .ports { display: flex; flex-wrap: wrap; gap: 6px; }
+    .port { font-family: ui-monospace, Consolas, monospace; font-size: .8rem; background: var(--paper-alt); border-radius: 4px; padding: 2px 6px; }
+    .port.web { background: #f5e3cf; color: var(--copper-dark); font-weight: 600; }
+    .status { font-size: .8rem; color: var(--muted); }
+    .actions { margin-top: auto; }
+    .btn { display: inline-block; padding: 7px 14px; border-radius: 6px; background: var(--copper); color: #fff; text-decoration: none; font-weight: 600; font-size: .9rem; }
+    .btn:hover { background: var(--copper-dark); }
+    .none { color: var(--muted); font-size: .85rem; font-style: italic; }
+    .error { background: var(--ko-bg); color: var(--ko); padding: 12px 16px; border-radius: 8px; }
+    footer { color: var(--muted); font-size: .85rem; padding-bottom: 32px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap head">
+      <h1>Portail <span>SRV-PILAT</span></h1>
+      <div class="meta">
+        <div class="summary" id="summary"></div>
+        <input type="search" id="filter" placeholder="Filtrer (nom, port…)" aria-label="Filtrer les outils">
+        <span id="updated">Chargement…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap" id="content"></main>
+
+  <footer class="wrap">
+    Outils déployés par Terraform (label <code>pilat.managed-by=terraform</code>), état lu en direct dans Docker. Actualisation toutes les 15 s.
+  </footer>
+
+  <script>
+    const ORDER = ["Applications", "Supervision", "Collecte", "Stockage", "Outils IT", "Tests", "Autres"];
+    let services = [];
+
+    function stateOf(s) {
+      if (s.state !== "running") return { cls: "ko", label: s.state === "restarting" ? "Redémarre" : "Arrêté" };
+      if (s.health === "unhealthy") return { cls: "ko", label: "En erreur" };
+      if (s.health === "starting") return { cls: "warn", label: "Démarre" };
+      return { cls: "ok", label: s.health === "healthy" ? "Sain" : "En marche" };
+    }
+
+    function linkFor(s) {
+      return `${location.protocol}//${location.hostname}:${s.web_port}${s.web_path || "/"}`;
+    }
+
+    function el(tag, attrs = {}, ...children) {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "class") e.className = v; else e.setAttribute(k, v);
+      }
+      for (const c of children) if (c != null) e.append(c);
+      return e;
+    }
+
+    function card(s) {
+      const st = stateOf(s);
+      const ports = el("div", { class: "ports" });
+      const seen = new Set();
+      for (const p of s.ports) {
+        seen.add(p.public);
+        const label = p.public === p.private ? `${p.public}/${p.type}` : `${p.public}→${p.private}/${p.type}`;
+        ports.append(el("span", { class: "port" + (p.public === s.web_port ? " web" : "") }, label));
+      }
+      if (s.web_port && !seen.has(s.web_port)) {
+        ports.append(el("span", { class: "port web" }, `${s.web_port}/tcp${s.network_host ? " (réseau hôte)" : ""}`));
+      }
+      if (!ports.children.length) ports.append(el("span", { class: "none" }, "Aucun port publié (interne)"));
+
+      const actions = el("div", { class: "actions" });
+      if (s.web_port) {
+        actions.append(el("a", { class: "btn", href: linkFor(s), target: "_blank", rel: "noopener" }, "Ouvrir ↗"));
+      } else {
+        actions.append(el("span", { class: "none" }, "Pas d'interface web"));
+      }
+
+      return el("article", { class: "card" + (st.cls === "ko" ? " down" : "") },
+        el("div", { class: "top" },
+          el("span", { class: "name" }, s.name),
+          el("span", { class: "pill " + st.cls }, st.label)),
+        el("p", { class: "desc" }, s.description || ""),
+        ports,
+        el("div", { class: "status" }, `${s.image} · ${s.status}`),
+        actions);
+    }
+
+    function render() {
+      const q = document.getElementById("filter").value.trim().toLowerCase();
+      const list = services.filter(s => !q ||
+        [s.name, s.app, s.description, s.category, ...s.ports.map(p => String(p.public)), String(s.web_port ?? "")]
+          .join(" ").toLowerCase().includes(q));
+
+      const content = document.getElementById("content");
+      content.replaceChildren();
+      const cats = [...new Set(list.map(s => s.category))]
+        .sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99));
+      for (const cat of cats) {
+        const items = list.filter(s => s.category === cat);
+        content.append(el("h2", {}, cat, el("small", {}, `${items.length} conteneur${items.length > 1 ? "s" : ""}`)));
+        const grid = el("div", { class: "grid" });
+        items.forEach(s => grid.append(card(s)));
+        content.append(grid);
+      }
+      if (!cats.length) content.append(el("p", { class: "none" }, "Aucun outil ne correspond au filtre."));
+
+      const counts = { ok: 0, warn: 0, ko: 0 };
+      services.forEach(s => counts[stateOf(s).cls]++);
+      const sum = document.getElementById("summary");
+      sum.replaceChildren(el("span", { class: "pill ok" }, `${counts.ok} OK`));
+      if (counts.warn) sum.append(el("span", { class: "pill warn" }, `${counts.warn} démarrent`));
+      if (counts.ko) sum.append(el("span", { class: "pill ko" }, `${counts.ko} en panne`));
+    }
+
+    async function refresh() {
+      try {
+        const r = await fetch("/api/services", { cache: "no-store" });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || r.statusText);
+        services = data;
+        render();
+        document.getElementById("updated").textContent = "Mis à jour à " + new Date().toLocaleTimeString("fr-FR");
+      } catch (e) {
+        document.getElementById("content").replaceChildren(el("p", { class: "error" }, "Impossible de lire l'état des outils : " + e.message));
+      }
+    }
+
+    document.getElementById("filter").addEventListener("input", render);
+    refresh();
+    setInterval(refresh, 15000);
+  </script>
+</body>
+</html>

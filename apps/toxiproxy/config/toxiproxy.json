@@ -1,0 +1,26 @@
+[
+  {
+    "name": "site-pilat",
+    "listen": "0.0.0.0:18080",
+    "upstream": "pilat-web:80",
+    "enabled": true
+  },
+  {
+    "name": "demo-flask",
+    "listen": "0.0.0.0:15000",
+    "upstream": "demo-flask:5000",
+    "enabled": true
+  },
+  {
+    "name": "glpi",
+    "listen": "0.0.0.0:18090",
+    "upstream": "glpi:80",
+    "enabled": true
+  },
+  {
+    "name": "grafana",
+    "listen": "0.0.0.0:13000",
+    "upstream": "grafana:3000",
+    "enabled": true
+  }
+]
