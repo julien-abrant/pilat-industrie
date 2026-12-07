@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · [Configuration des apps](../apps/README.md) · **Terraform** · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md) · [Tableau de bord SRE](../docs/sre-dashboard.md)
 
 # Terraform — applications de SRV-PILAT
 

@@ -1,0 +1,162 @@
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md) · **Tableau de bord SRE**
+
+# SRV-PILAT — Tableau de bord SRE
+
+Le tableau de bord SRE est l'interface maison de SRV-PILAT. Sur une seule page, il répond à trois questions : **le service tient-il ses engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
+
+Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**.
+
+## Sommaire
+
+- [Ce qu'affiche la page](#ce-quaffiche-la-page)
+- [Lire chaque section](#lire-chaque-section)
+- [Fonctionnement](#fonctionnement)
+- [Déploiement et supervision](#déploiement-et-supervision)
+- [Modifier le tableau de bord](#modifier-le-tableau-de-bord)
+- [Dépannage](#dépannage)
+
+## Ce qu'affiche la page
+
+| Zone | Question à laquelle elle répond | Source |
+| --- | --- | --- |
+| Bandeau du haut | Tout va-t-il bien, là, maintenant ? | Alertes, sondes, burn rate, mode panne |
+| Engagement de service | Le SLO de demo-flask est-il tenu ? Combien de marge reste-t-il ? | Règles SLO de Prometheus ([SLO](slo.md)) |
+| Signaux clés | Comment se porte demo-flask : trafic, erreurs, latence, saturation ? | Métriques OpenTelemetry et cAdvisor |
+| Disponibilité des services | Quels outils répondent, et lesquels ont flanché sur la période ? | Sondes Blackbox (job `blackbox-http`) |
+| Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
+| Alertes | Qu'est-ce qui est en cours, et quand les alertes se sont-elles déclenchées ? | Alertmanager, série `ALERTS` |
+
+En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 30 secondes. Le bouton en haut à droite bascule entre thème clair et sombre ; par défaut, la page suit le réglage du système.
+
+Chaque graphique a un lien **Tableau** qui affiche ses valeurs en clair. Au survol, une ligne verticale montre la valeur de chaque série à l'instant pointé.
+
+## Lire chaque section
+
+### Bandeau d'état
+
+La pastille en haut résume l'état général, du plus grave au moins grave :
+
+| Pastille | Quand |
+| --- | --- |
+| ✕ Incident (rouge) | Une sonde est en échec, ou une alerte `critical` est active |
+| ! Avertissement (jaune) | Budget épuisé, alerte non critique active, ou burn rate au-dessus de 1 **à la fois** sur 1 h et sur 5 min (même logique que l'alerte `SLOBudgetBrule`) |
+| ! Test de panne en cours (orange) | Le mode panne de demo-flask est actif et rien d'autre ne va mal |
+| ✓ Opérationnel (vert) | Rien de tout cela |
+
+Un bandeau orange apparaît sous les boutons de période quand un test perturbe volontairement l'infrastructure. Il indique le taux et la fin du mode panne de demo-flask (`charge panne api`), ainsi que les toxiques actifs sur Toxiproxy ([tests de charge](tests-de-charge.md)). Ainsi, personne ne confond un test avec un vrai incident.
+
+### Engagement de service
+
+- **Budget d'erreur restant** : le chiffre principal de la page. C'est le nombre de minutes de panne encore permises sur 30 jours glissants, sur un total de 43,2. La jauge et la phrase dessous donnent la part restante, puis une projection :
+  - pendant un incident, le temps avant épuisement au rythme de la dernière heure ;
+  - après un incident terminé (burn rate 5 min revenu sous 1), « la consommation est revenue à la normale » ;
+  - sinon, « il tient sur 30 jours ».
+- **SLI sur 30 jours** : la part des requêtes sans erreur 5xx. Vert au-dessus de 99,9 %, rouge en dessous. Sur une VM récente, il ne porte que sur l'historique existant : juste après un test de panne, il peut être rouge alors que le budget reste large ([explication](slo.md#le-slo-de-demo-flask)).
+- **Burn rate sur 1 h et sur 5 min** : la vitesse de consommation du budget. 1 = le budget dure exactement 30 jours. Les seuils :
+  - vert jusqu'à 1 ;
+  - jaune au-dessus de 1 ;
+  - rouge au-dessus de 14,4, le seuil de l'alerte.
+- **Alertes actives** : leur nombre, toutes sévérités confondues.
+- **Graphique « Budget d'erreur restant »** : chaque incident y laisse une marche vers le bas. Plus la marche est haute, plus l'incident a coûté.
+- **Graphique « Burn rate »** : les fenêtres 5 min et 1 h, avec la ligne de seuil × 14,4. Lors d'un incident, la courbe 5 min monte vite et retombe vite. La courbe 1 h, plus lente, confirme que l'incident dure.
+
+### Signaux clés de demo-flask
+
+Les quatre « golden signals » du SRE, sur la période choisie :
+
+| Graphique | Mesure | À surveiller |
+| --- | --- | --- |
+| Trafic | Requêtes par seconde | Une chute brutale : plus personne n'arrive jusqu'au service |
+| Erreurs | Part des réponses 5xx, avec la ligne du budget (0,1 %) | Toute bosse au-dessus de la ligne consomme du budget plus vite que prévu |
+| Latence p95 | 95ᵉ centile de durée par route (`/`, `/health`, `/slow`) | Une route qui monte seule : problème dans son code ; toutes ensemble : saturation |
+| Saturation | CPU du conteneur demo-flask, en % d'un cœur | Une hausse qui suit le trafic est normale ; une hausse sans trafic ne l'est pas |
+
+`/slow` attend volontairement 1 à 3 s : sa latence p95 haute est normale. Les couleurs suivent la route et ne changent jamais d'une actualisation à l'autre.
+
+### Disponibilité des services
+
+Une ligne par cible de Blackbox (toutes les 15 s), les services en échec en premier. Chaque ligne donne :
+
+- l'état actuel ;
+- l'URL sondée ;
+- la disponibilité sur la période ;
+- la durée de la dernière sonde ;
+- une frise de 48 cases. Chaque case couvre 1/48 de la période et se colore selon la part de sondes réussies : verte à partir de 99,9 %, jaune à partir de 90 %, rouge en dessous, vide sans données. Survolez une case pour voir son heure et sa disponibilité.
+
+### Infrastructure
+
+- **CPU, mémoire, disque** de la VM, avec une jauge. Elle est jaune à partir de 80 % et rouge à partir de 90 %.
+- **CPU et mémoire de la VM** sur la période.
+- **Conteneurs les plus gourmands en CPU** : les 8 premiers, en moyenne sur la période.
+
+### Alertes
+
+- **Alertes actives** : celles qu'Alertmanager tient en ce moment, les critiques en premier, avec leur résumé et leur durée.
+- **Alertes déclenchées dans le temps** : le nombre d'alertes à l'état `firing` (série `ALERTS` de Prometheus). C'est l'historique des incidents sur la période.
+
+## Fonctionnement
+
+```
+Navigateur ──► sre-dashboard:8090 ──┬──► prometheus:9090    /api/v1/query, /api/v1/query_range
+               (server.py)          ├──► alertmanager:9093  /api/v2/alerts
+                                    ├──► demo-flask:5000    /chaos   (état du mode panne)
+                                    └──► toxiproxy:8474     /proxies (toxiques actifs)
+```
+
+Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait deux choses :
+
+1. Il sert la page : `static/index.html`, `style.css` et `app.js`, en JavaScript pur, sans framework ni bibliothèque de graphiques. Les graphiques sont dessinés en SVG.
+2. Il relaie vers les autres outils les seules requêtes dont la page a besoin. Le navigateur ne parle qu'au tableau de bord, ce qui évite d'ouvrir les autres API au navigateur (CORS). Le relais n'accepte que des **GET** : la page ne peut ni créer de silence, ni modifier un proxy, ni lancer une panne.
+
+| Chemin public | Cible |
+| --- | --- |
+| `/api/prom/query`, `/api/prom/query_range` | Prometheus (la requête PromQL est transmise telle quelle) |
+| `/api/alerts` | Alertmanager, alertes actives, non silencées |
+| `/api/chaos` | État du mode panne de demo-flask |
+| `/api/toxiproxy` | Liste des proxys et de leurs toxiques |
+| `/healthz` | Santé du tableau de bord lui-même |
+
+Si une source ne répond pas, seule la carte concernée affiche une erreur ; le reste de la page continue de fonctionner.
+
+## Déploiement et supervision
+
+Le tableau de bord se déploie comme les autres outils, par le module `service` de Terraform ([`terraform/app-sre-dashboard.tf`](../terraform/app-sre-dashboard.tf)) :
+
+- image `python:3.12-alpine`, sans construction : le dossier [`apps/sre-dashboard/`](../apps/sre-dashboard/) est monté en lecture seule dans `/app` ;
+- port 8090, catégorie Supervision du portail ;
+- healthcheck Docker sur `/healthz` ;
+- démarre après Prometheus et Alertmanager.
+
+Il est lui-même supervisé :
+
+- par Blackbox (`http://sre-dashboard:8090/healthz` dans [`apps/prometheus/prometheus.yml`](../apps/prometheus/prometheus.yml)), donc par l'alerte `SondeHTTPEnEchec` ;
+- par la sonde « Tableau de bord SRE » d'Uptime Kuma, groupe Supervision.
+
+## Modifier le tableau de bord
+
+| Fichier | Contenu |
+| --- | --- |
+| [`apps/sre-dashboard/server.py`](../apps/sre-dashboard/server.py) | Serveur et relais : adresses des sources (variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL`), table `ROUTES` |
+| [`apps/sre-dashboard/static/index.html`](../apps/sre-dashboard/static/index.html) | Structure de la page : sections, tuiles, emplacements des graphiques |
+| [`apps/sre-dashboard/static/style.css`](../apps/sre-dashboard/static/style.css) | Couleurs (variables CSS des thèmes clair et sombre), mise en page |
+| [`apps/sre-dashboard/static/app.js`](../apps/sre-dashboard/static/app.js) | Requêtes PromQL, calculs, graphiques, actualisation |
+
+Recettes courantes, toutes dans `app.js` :
+
+- **Changer une requête** : chaque section a sa fonction `load…` (`loadSlo`, `loadGolden`, `loadAvailability`, `loadInfra`, `loadAlerts`) ; les requêtes PromQL y sont en clair.
+- **Ajouter un graphique** : ajoutez une carte `<article class="card chart" id="chart-x">` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
+- **Nommer une sonde** : la table `PROBE_NAMES` associe chaque URL sondée à un nom lisible.
+- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:demo_flask:objectif` dans [`slo-demo-flask.yml`](../apps/prometheus/rules/slo-demo-flask.yml).
+- **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
+
+Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
+
+## Dépannage
+
+| Symptôme | Cause probable | Vérification |
+| --- | --- | --- |
+| La page ne s'ouvre pas | Conteneur arrêté | `docker ps --filter name=sre-dashboard`, `docker logs sre-dashboard` |
+| Une carte affiche « Données indisponibles » | La source (Prometheus, Alertmanager…) ne répond pas | `curl -s localhost:8090/api/prom/query?query=up` dans la VM |
+| Les chiffres du SLO affichent « — » | Règles SLO pas encore évaluées (VM neuve, moins de 5 min de trafic) | Requête `slo:demo_flask_budget_restant:minutes` dans Prometheus |
+| SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#le-slo-de-demo-flask) |
+| Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |

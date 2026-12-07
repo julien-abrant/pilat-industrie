@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md)
+[Accueil](../README.md) · [Installation](installation.md) · **Architecture** · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md) · [Tableau de bord SRE](sre-dashboard.md)
 
 # SRV-PILAT — Architecture
 
@@ -14,7 +14,7 @@
 
 ## Vue d'ensemble
 
-SRV-PILAT est une VM Debian 12 sur Hyper-V qui fait tourner 19 conteneurs Docker, tous déployés par Terraform depuis la VM elle-même. Elle porte le site vitrine de Pilat Industries, un portail, une API de démonstration, une pile d'observabilité complète (métriques, logs, traces, alertes), GLPI, et Toxiproxy avec k6 pour les [tests de charge et de pannes](tests-de-charge.md).
+SRV-PILAT est une VM Debian 12 sur Hyper-V qui fait tourner 20 conteneurs Docker, tous déployés par Terraform depuis la VM elle-même. Elle porte le site vitrine de Pilat Industries, un portail, une API de démonstration, une pile d'observabilité complète (métriques, logs, traces, alertes), GLPI, et Toxiproxy avec k6 pour les [tests de charge et de pannes](tests-de-charge.md).
 
 La chaîne compte cinq couches, chacune gérée par un seul outil :
 
@@ -94,7 +94,7 @@ Terraform tourne dans la VM, sous l'utilisateur `vagrant`, et pilote Docker par 
 | `variables.tf` | `apps_root`, `public_host`, `admin_username`, `admin_password` |
 | `network.tf` | Réseau Docker `pilat-apps` |
 | `images.tf` | Toutes les versions d'images, en un seul endroit |
-| `app-<nom>.tf` | Une application (19 fichiers, 19 conteneurs ; `app-k6.tf` ne fait que télécharger l'image de k6) |
+| `app-<nom>.tf` | Une application (20 fichiers, 20 conteneurs ; `app-k6.tf` ne fait que télécharger l'image de k6) |
 | `outputs.tf` | Sorties `urls`, `ports`, `admin_username`, `glpi_db_password` |
 | `modules/service/` | Le module commun à toutes les applications |
 
@@ -112,7 +112,7 @@ Depuis la VM (`vagrant ssh`), l'alias `tf` équivaut à `terraform -chdir=/opt/p
 
 ## Catalogue des applications
 
-Les 19 conteneurs sont rangés en six catégories, celles qu'affiche le portail. Les ports sont ceux publiés sur la VM ; entre conteneurs, chacun se joint par son nom sur `pilat-apps`. La colonne Configuration renvoie à la section de chaque outil dans le [guide de configuration](../apps/README.md).
+Les 20 conteneurs sont rangés en six catégories, celles qu'affiche le portail. Les ports sont ceux publiés sur la VM ; entre conteneurs, chacun se joint par son nom sur `pilat-apps`. La colonne Configuration renvoie à la section de chaque outil dans le [guide de configuration](../apps/README.md).
 
 | Conteneur | Catégorie | Rôle | Port VM | Image | Configuration |
 | --- | --- | --- | --- | --- | --- |
@@ -124,6 +124,7 @@ Les 19 conteneurs sont rangés en six catégories, celles qu'affiche le portail.
 | `grafana` | Supervision | Tableaux de bord, logs et traces | 3000 | 13.2.7 | [`apps/grafana/`](../apps/grafana/) |
 | `mailpit` | Supervision | Boîte mail de test | 8025, SMTP 1025 | v1.34.1 | variables `MP_*` |
 | `uptime-kuma` | Supervision | Disponibilité de chaque outil | 3001 | 2.5.13 | [`apps/uptime-kuma/`](../apps/uptime-kuma/) |
+| `sre-dashboard` | Supervision | Tableau de bord SRE maison : SLO, golden signals, disponibilité, infra, alertes ([guide](sre-dashboard.md)) | 8090 | python 3.12-alpine | [`apps/sre-dashboard/`](../apps/sre-dashboard/) |
 | `node-exporter` | Collecte | Métriques de la VM, sur le réseau de l'hôte | 9100 | v1.13.1 | options `command` |
 | `cadvisor` | Collecte | Métriques des conteneurs | 8081 | v0.55.1 | options `command` |
 | `blackbox-exporter` | Collecte | Sondes HTTP des applications | 9115 | v0.30.0 | [`apps/blackbox-exporter/`](../apps/blackbox-exporter/) |
@@ -155,6 +156,8 @@ Les 8 règles d'alerte : `CibleInjoignable`, `SondeHTTPEnEchec`, `SiteLent`, `CP
 
 Dans Grafana, les sources ont des identifiants fixes (`prometheus`, `loki`, `tempo`, `alertmanager`) et sont reliées entre elles : depuis un log de demo-flask on ouvre sa trace, depuis une trace on retrouve ses logs. Les tableaux de bord « Infrastructure », « Applications » et « Tests de charge » sont dans le dossier SRV-PILAT ; « SLO demo-flask » est dans le dossier SRE Pilat.
 
+Le [tableau de bord SRE](sre-dashboard.md) (port 8090) lit les mêmes sources que Grafana, Prometheus et Alertmanager, ainsi que l'état des tests de panne. Il les résume sur une seule page : SLO, golden signals, disponibilité, infrastructure, alertes.
+
 ## Comptes et Uptime Kuma
 
 Grafana, GLPI et Uptime Kuma reçoivent au déploiement le même compte administrateur, défini par les variables `admin_username` et `admin_password` de [`terraform/variables.tf`](../terraform/variables.tf). Les autres outils n'ont pas de compte.
@@ -171,7 +174,7 @@ Les mots de passe de MariaDB (root et `glpi`) restent générés aléatoirement 
 
 Uptime Kuma n'a ni API REST ni provider Terraform officiel. Sa configuration est donc décrite dans [`apps/uptime-kuma/monitors.yaml`](../apps/uptime-kuma/monitors.yaml) et appliquée par [`sync.py`](../apps/uptime-kuma/sync.py), qui parle l'API Socket.IO de l'interface web. Le script tourne dans un conteneur Python jetable sur `pilat-apps`.
 
-- **Contenu** : une notification « Mailpit (SMTP) » vers `dsi@pilat.local`, 6 groupes et 20 sondes (HTTP, mot-clé ou port TCP), une par outil, plus les ports SMTP, OTLP gRPC et MariaDB.
+- **Contenu** : une notification « Mailpit (SMTP) » vers `dsi@pilat.local`, 6 groupes et 21 sondes (HTTP, mot-clé ou port TCP), une par outil, plus les ports SMTP, OTLP gRPC et MariaDB.
 - **Idempotent** : il crée ce qui manque, corrige ce qui diffère du fichier et laisse le reste. Les sondes qu'il gère portent `[kuma-sync]` dans leur description ; `--prune` supprime celles qui ne sont plus dans le fichier.
 - **Groupes** : un groupe neuf est créé en pause puis démarré une fois ses sondes ajoutées, pour ne jamais passer par l'état « Group empty ».
 - **À la demande** : la commande `kuma-sync` dans la VM fait la même chose et demande l'identifiant et le mot de passe.

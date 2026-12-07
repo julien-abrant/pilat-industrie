@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge** · [SLO](slo.md)
+[Accueil](../README.md) · [Installation](installation.md) · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · **Tests de charge** · [SLO](slo.md) · [Tableau de bord SRE](sre-dashboard.md)
 
 # SRV-PILAT — Tests de charge et de pannes
 

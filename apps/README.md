@@ -1,4 +1,4 @@
-[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md)
+[Accueil](../README.md) · [Installation](../docs/installation.md) · [Architecture](../docs/architecture.md) · **Configuration des apps** · [Terraform](../terraform/README.md) · [Tests de charge](../docs/tests-de-charge.md) · [SLO](../docs/slo.md) · [Tableau de bord SRE](../docs/sre-dashboard.md)
 
 # Configurer les applications de SRV-PILAT
 
@@ -219,7 +219,7 @@ Les réglages vivent dans le volume `uptime-kuma-data` (base **SQLite**, imposé
 | `sync.py` | Applique `monitors.yaml` via l'API Socket.IO d'Uptime Kuma |
 | `kuma-sync.sh` | Lancé par Terraform, et installé dans la VM sous la commande `kuma-sync` |
 
-1. **Rien à faire au déploiement** : Terraform (`terraform_data.uptime_kuma_sync`) crée le compte administrateur (variables `admin_*`), la notification « Mailpit (SMTP) » (mails vers `dsi@pilat.local`, visibles dans Mailpit) et 26 éléments : 6 groupes et 20 sondes couvrant tous les outils.
+1. **Rien à faire au déploiement** : Terraform (`terraform_data.uptime_kuma_sync`) crée le compte administrateur (variables `admin_*`), la notification « Mailpit (SMTP) » (mails vers `dsi@pilat.local`, visibles dans Mailpit) et 27 éléments : 6 groupes et 21 sondes couvrant tous les outils.
 2. Après une modification de `monitors.yaml` : redéployez, Terraform relance la synchronisation. Pour l'appliquer sans redéployer, éditez `/opt/pilat/apps/uptime-kuma/monitors.yaml` dans la VM et lancez `kuma-sync` (identifiant et mot de passe demandés). Le script est idempotent : il crée ce qui manque, corrige ce qui diffère du fichier et ne touche pas au reste.
 3. Le compte admin n'est créé que si Kuma n'en a aucun. Changer `admin_password` ensuite ne le modifie pas dans Kuma : changez-le d'abord dans l'interface (Paramètres > Sécurité), sinon la synchronisation échoue.
 4. `kuma-sync --prune` supprime en plus les sondes qu'il gère (description commençant par `[kuma-sync]`) et qui ne sont plus dans le fichier. Les sondes créées à la main ne sont jamais supprimées.
@@ -235,6 +235,26 @@ Exemple de sonde :
 Utilisez les **noms de conteneur** (Uptime Kuma est sur `pilat-apps`). node-exporter, sur le réseau de la VM, est joint via `host.docker.internal`.
 
 Si la double authentification est activée sur le compte : `KUMA_2FA=123456 kuma-sync`.
+
+### sre-dashboard (port 8090)
+
+Le tableau de bord SRE maison : SLO, golden signals, disponibilité, infrastructure et alertes sur une page. Le [guide du tableau de bord SRE](../docs/sre-dashboard.md) explique chaque graphique.
+
+| Fichier | Rôle |
+| --- | --- |
+| `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, l'état du mode panne de demo-flask et Toxiproxy |
+| `static/index.html`, `static/style.css` | Structure de la page, thèmes clair et sombre |
+| `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 30 s |
+
+- **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.
+- **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).
+- **Objectif du SLO** : `SLO_TARGET` dans `app.js` doit suivre `slo:demo_flask:objectif` dans `apps/prometheus/rules/slo-demo-flask.yml`.
+
+Validation (syntaxe Python) :
+
+```bash
+docker run --rm -v $A/sre-dashboard:/app python:3.12-alpine python -m py_compile /app/server.py
+```
 
 ---
 

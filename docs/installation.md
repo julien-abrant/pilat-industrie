@@ -1,4 +1,4 @@
-[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md)
+[Accueil](../README.md) · **Installation** · [Architecture](architecture.md) · [Configuration des apps](../apps/README.md) · [Terraform](../terraform/README.md) · [Tests de charge](tests-de-charge.md) · [SLO](slo.md) · [Tableau de bord SRE](sre-dashboard.md)
 
 # Installer Vagrant avec Hyper-V sous Windows 11
 

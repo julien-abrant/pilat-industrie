@@ -1,0 +1,25 @@
+# Tableau de bord SRE : SLO, signaux clés, disponibilité, infrastructure et alertes — apps/sre-dashboard
+# Interface maison : un petit serveur Python sert la page et relaie en lecture seule
+# Prometheus, Alertmanager, demo-flask (/chaos) et Toxiproxy (/proxies).
+
+module "sre_dashboard" {
+  source      = "./modules/service"
+  name        = "sre-dashboard"
+  app         = "sre-dashboard"
+  category    = "Supervision"
+  description = "Tableau de bord SRE : SLO, signaux clés, disponibilité"
+  web_port    = 8090
+
+  image        = local.images.sre_dashboard
+  network_name = docker_network.apps.name
+  ports        = [{ internal = 8090, external = 8090 }]
+  command      = ["python", "/app/server.py"]
+
+  config_mount = { source = "${var.apps_root}/sre-dashboard", target = "/app" }
+
+  healthcheck = {
+    test = ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
+  }
+
+  depends_on = [module.prometheus, module.alertmanager]
+}

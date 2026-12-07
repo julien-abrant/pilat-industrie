@@ -4,9 +4,10 @@
 locals {
   images = {
     # Applications
-    site_pilat = "nginx:1.27-alpine"
-    portail    = "python:3.12-alpine"
-    demo_flask = "pilat/demo-flask:latest" # construite dans la VM depuis apps/demo-flask
+    site_pilat    = "nginx:1.27-alpine"
+    portail       = "python:3.12-alpine"
+    sre_dashboard = "python:3.12-alpine" # tableau de bord SRE maison (apps/sre-dashboard)
+    demo_flask    = "pilat/demo-flask:latest" # construite dans la VM depuis apps/demo-flask
 
     # Supervision
     prometheus   = "prom/prometheus:v3.16.0"

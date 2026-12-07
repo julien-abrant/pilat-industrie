@@ -20,6 +20,7 @@ locals {
     "glpi"              = module.glpi
     "glpi-db"           = module.glpi_db
     "toxiproxy"         = module.toxiproxy
+    "sre-dashboard"     = module.sre_dashboard
   }
 }
 
