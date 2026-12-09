@@ -193,6 +193,7 @@ La plupart des échecs viennent des droits administrateur, d'une box non compati
 | VirtualBox ou VMware lent ou en échec | Cohabitation avec l'hyperviseur Windows | Utiliser des versions récentes (VirtualBox 7, VMware 17) ou rester sur Hyper-V |
 | Demande d'identifiants SMB à `vagrant up` | Dossier partagé activé | Le désactiver (étape 4) ou utiliser `type: "rsync"` |
 | `vagrant ssh` demande un mot de passe | Droits de la clé privée trop ouverts | Géré par le trigger `fix_key` du Vagrantfile (voir [Clé SSH](architecture.md#clé-ssh)) |
+| Le site ou un outil met une vingtaine de secondes à s'ouvrir (ou n'aboutit pas), alors que la VM répond vite | `srv-pilat.mshome.net` pointe vers deux adresses : celle de la VM et une ancienne (bail DHCP d'avant un `vagrant destroy` ou un redémarrage). Le navigateur essaie d'abord l'ancienne, attend, puis passe à la bonne | `Resolve-DnsName srv-pilat.mshome.net` montre deux adresses ; la bonne est celle de `ip -4 -br addr show eth0` dans la VM. Dans un PowerShell administrateur, retirer l'ancienne ligne de `C:\Windows\System32\drivers\etc\hosts.ics` (DNS du commutateur Hyper-V), puis `ipconfig /flushdns` |
 
 ---
 
