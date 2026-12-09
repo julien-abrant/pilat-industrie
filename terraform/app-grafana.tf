@@ -37,17 +37,22 @@ module "grafana" {
 
 # GF_SECURITY_ADMIN_PASSWORD ne compte qu'au premier démarrage : on réapplique le mot de passe
 # à chaque recréation du conteneur ou changement de la variable admin_password.
+# grafana cli migre lui aussi la base : lancé pendant que le serveur fait ses propres migrations
+# au premier démarrage, il les rejoue en parallèle et laisse un schéma cassé (ex. colonne
+# dashboard_provisioning.check_sum absente, Grafana en boucle de redémarrage). On attend donc
+# que /api/health réponde, c'est-à-dire que le serveur ait fini de migrer.
 resource "terraform_data" "grafana_admin" {
   triggers_replace = [module.grafana.id, sha256(var.admin_password)]
 
   provisioner "local-exec" {
     command = <<-EOT
-      for i in $(seq 1 24); do
-        docker exec -e P grafana sh -c 'grafana cli admin reset-admin-password "$P"' >/dev/null 2>&1 \
+      for i in $(seq 1 36); do
+        curl -fsS -m 3 http://localhost:3000/api/health >/dev/null 2>&1 \
+          && docker exec -e P grafana sh -c 'grafana cli admin reset-admin-password "$P"' >/dev/null 2>&1 \
           && echo "Grafana : mot de passe admin appliqué" && exit 0
         sleep 5
       done
-      echo "Grafana : impossible d'appliquer le mot de passe admin" >&2; exit 1
+      echo "Grafana : impossible d'appliquer le mot de passe admin (Grafana ne répond pas sur /api/health)" >&2; exit 1
     EOT
     environment = { P = var.admin_password }
   }
