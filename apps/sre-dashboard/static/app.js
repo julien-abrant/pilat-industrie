@@ -23,6 +23,9 @@ const RANGES = {
 const REFRESH_MS = 15000; // = intervalle du groupe slo-temps-reel
 const SLO_TARGET = 0.999; // doit suivre slo_tr:objectif (apps/prometheus/rules/slo-temps-reel.yml)
 const BURN_ALERT = 14.4;
+// Seuil de latence : une sonde réussie mais plus lente compte comme un échec (conteneur en
+// défaut). Lu dans slo_tr:latence_seuil:secondes à chaque actualisation ; 1 s par défaut.
+let latenceSeuil = 1;
 // Âge de la dernière évaluation des règles au-delà duquel les chiffres sont signalés en retard
 // (deux évaluations manquées), puis perdus (plus de mesure du tout)
 const RETARD_S = 45;
@@ -438,6 +441,17 @@ function setTile(id, value, level, subText) {
   if (level) badge(sub, level, subText); else sub.textContent = subText;
 }
 
+const seuilTexte = () => (latenceSeuil >= 1 ? `${num(latenceSeuil, latenceSeuil % 1 ? 1 : 0)} s` : `${num(latenceSeuil * 1000, 0)} ms`);
+
+// « 2 injoignables et 1 trop lent » : défaut = injoignables (sonde ou collecte en échec) + lents
+function defautTexte(defaut, lents) {
+  const inj = defaut - lents;
+  const parts = [];
+  if (inj > 0) parts.push(`${num(inj, 0)} injoignable${inj > 1 ? 's' : ''}`);
+  if (lents > 0) parts.push(`${num(lents, 0)} trop lent${lents > 1 ? 's' : ''}`);
+  return parts.join(' et ') || `${num(defaut, 0)} en défaut`;
+}
+
 function burnLevel(b) {
   if (b === null) return ['nodata', 'Pas de données'];
   if (b >= BURN_ALERT) return ['critical', 'Seuil d\'alerte dépassé'];
@@ -449,8 +463,10 @@ function burnLevel(b) {
 // Règles : apps/prometheus/rules/slo-temps-reel.yml, toutes les 15 s. Une seule requête : tous
 // les chiffres de la section viennent de la même évaluation des règles.
 async function loadInfraSlo() {
-  const v = await instantane('slo_tr:(infra_.+|budget_total:minutes)');
+  const v = await instantane('slo_tr:(infra_.+|budget_total:minutes|latence_seuil:secondes)');
   const val = (nom) => (v[nom] === undefined ? null : v[nom]);
+  if (val('slo_tr:latence_seuil:secondes')) latenceSeuil = val('slo_tr:latence_seuil:secondes');
+  const lents = val('slo_tr:infra_conteneurs:lents') || 0;
   const restant = val('slo_tr:infra_budget_restant:minutes');
   const total = val('slo_tr:budget_total:minutes');
   const sli30 = val('slo_tr:infra_sli:ratio_30d');
@@ -499,7 +515,8 @@ async function loadInfraSlo() {
 
   setTile('tile-up', suivis === null ? '—' : `${num(suivis - (injoignables || 0), 0)} / ${num(suivis, 0)}`,
     suivis === null ? 'nodata' : enDefaut ? 'critical' : 'good',
-    suivis === null ? 'Pas de données' : enDefaut ? `${num(injoignables, 0)} injoignable(s) : infra en défaut` : 'Tous répondent');
+    suivis === null ? 'Pas de données' : enDefaut ? `${defautTexte(injoignables, lents)} : infra en défaut`
+      : `Tous répondent en moins de ${seuilTexte()}`);
   // SLI 1 h : sous 99,9 %, l'heure a brûlé le budget plus vite que prévu ; minutes de défaut de l'heure
   const defaut1h = sli1h === null ? null : Math.max(0, (1 - sli1h) * 60);
   setTile('tile-sli1h', sli1h === null ? '—' : `${num(sli1h * 100, 3)} %`,
@@ -517,18 +534,25 @@ async function loadInfraSlo() {
   // Courbes : pire valeur de chaque pas (max du burn rate, min du SLI), pour qu'un pic plus
   // court que le pas du graphique (30 min sur 7 jours) reste visible
   const pas = `${RANGES[rangeKey].step}s`;
-  const [budgetSeries, burnSeries, sliSeries, downSeries] = await Promise.all([
+  // Latence des sondes réussies (une sonde en échec attend le délai de 5 s : elle est déjà
+  // comptée injoignable, sa durée n'est pas une latence)
+  const sondeOk = `(probe_duration_seconds{${SONDES}} and on (instance, job) probe_success{${SONDES}} == 1)`;
+  const [budgetSeries, burnSeries, sliSeries, downSeries, latSeries] = await Promise.all([
     promRange('slo_tr:infra_budget_restant:minutes'),
     Promise.all([promRange(`max_over_time(slo_tr:infra_burn_rate:5m[${pas}])`), promRange(`max_over_time(slo_tr:infra_burn_rate:1h[${pas}])`)]),
     promRange(`min_over_time(slo_tr:infra_sli:ratio_1h[${pas}]) * 100`),
     promRange(`count((${dispoExpr(`${Math.max(60, RANGES[rangeKey].step)}s`)}) < 1) or vector(0)`),
+    Promise.all([
+      promRange(`max(max_over_time(${sondeOk}[${pas}:15s])) * 1000`),
+      promRange(`quantile(0.5, avg_over_time(${sondeOk}[${pas}:15s])) * 1000`),
+    ]),
   ]);
   const sliPoints = sliSeries[0] ? sliSeries[0].points : [];
   const sliMin = Math.min(100, ...sliPoints.filter((p) => p[1] !== null).map((p) => p[1]));
   const sliBas = sliMin >= 99.5 ? 99.5 : sliMin >= 99 ? 99 : sliMin >= 95 ? 95 : sliMin >= 90 ? 90 : 0;
   lineChart($('#chart-sli'), {
     title: 'SLI sur 1 h',
-    sub: 'Part de la dernière heure où les 20 conteneurs répondaient · sous 99,9 %, le budget fond plus vite que prévu',
+    sub: `Part de la dernière heure où les 20 conteneurs répondaient en moins de ${seuilTexte()} · sous 99,9 %, le budget fond plus vite que prévu`,
     series: [{ name: 'SLI 1 h', color: '--series-1', points: sliPoints }],
     fmt: (x) => `${num(x, 3)} %`,
     fixedMax: 100, yMin: sliBas, ticks: sliBas > 0 ? 5 : 4,
@@ -554,24 +578,36 @@ async function loadInfraSlo() {
   });
   lineChart($('#chart-down'), {
     title: 'Conteneurs en défaut',
-    sub: 'Nombre de conteneurs qui ont manqué au moins une sonde · au-dessus de 0, l\'infra est en défaut',
+    sub: `Nombre de conteneurs qui ont manqué au moins une sonde, ou répondu en plus de ${seuilTexte()} · au-dessus de 0, l'infra est en défaut`,
     series: [{ name: 'En défaut', color: '--series-1', points: downSeries[0] ? downSeries[0].points : [] }],
     fmt: (v) => num(v, 0),
     stepped: true, yMax: 2,
   });
+  const ms = (v) => (v >= 1000 ? `${num(v / 1000, 2)} s` : `${num(v, v < 10 ? 1 : 0)} ms`);
+  lineChart($('#chart-latence'), {
+    title: 'Latence des sondes',
+    sub: `Durée des sondes réussies : la plus lente et la médiane · au-dessus de ${seuilTexte()}, le conteneur est en défaut comme s'il ne répondait pas`,
+    series: [
+      { name: 'la plus lente', color: '--series-1', points: latSeries[0][0] ? latSeries[0][0].points : [] },
+      { name: 'médiane', color: '--series-2', points: latSeries[1][0] ? latSeries[1][0].points : [] },
+    ],
+    fmt: ms,
+    threshold: { value: latenceSeuil * 1000, label: `seuil ${seuilTexte()} : au-delà, en défaut` },
+  });
 
-  return { restant, burn1h, burn5m, injoignables: injoignables || 0 };
+  return { restant, burn1h, burn5m, injoignables: injoignables || 0, lents };
 }
 
 // --- SLO par catégorie : mêmes catégories que le portail, conteneurs et logs ----------------
 // Règles : apps/prometheus/rules/slo-temps-reel.yml. Une catégorie est en défaut dès qu'un seul de
-// ses conteneurs ne répond pas. Les conteneurs n'ont pas de SLO propre : seulement leur état.
-// Disponibilité d'un conteneur : sonde HTTP ou TCP, sinon collecte Prometheus (up).
-// fenetre = null : valeur instantanée.
+// ses conteneurs ne répond pas à temps. Les conteneurs n'ont pas de SLO propre : seulement leur état.
+// Disponibilité d'un conteneur : sonde HTTP ou TCP réussie en moins de latenceSeuil, sinon
+// collecte Prometheus (up). Mêmes définitions que les règles. fenetre = null : valeur instantanée.
+const SONDES = 'job=~"blackbox-http|blackbox-tcp"';
 function dispoExpr(fenetre) {
-  const f = (sel) => (fenetre ? `avg_over_time(${sel}[${fenetre}])` : sel);
-  return `max by (conteneur) (label_replace(${f('probe_success{job=~"blackbox-http|blackbox-tcp"}')}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`
-    + ` or max by (conteneur) (label_replace(label_replace(${f('up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}')}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))`;
+  const sonde = `(probe_success{${SONDES}} * (probe_duration_seconds{${SONDES}} <= bool ${latenceSeuil}))`;
+  return `max by (conteneur) (label_replace(${fenetre ? `avg_over_time(${sonde}[${fenetre}:15s])` : sonde}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`
+    + ` or max by (conteneur) (label_replace(label_replace(${fenetre ? `avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[${fenetre}])` : 'up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}'}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))`;
 }
 
 const NOMS = {
@@ -617,8 +653,10 @@ async function loadCategories() {
   const pas = Math.max(60, r.step);
   const parCle = (res, cle) => Object.fromEntries(res.map((s) => [s.metric[cle], Number(s.value[1])]));
   // État des conteneurs et chiffres des catégories : règles slo-temps-reel.yml, toutes les 15 s
-  const [etat, cats_tr, periode, histo, latence, cpu, mem] = await Promise.all([
+  const [etat, lentRes, latNow, cats_tr, periode, histo, latence, cpu, mem] = await Promise.all([
     prom('slo_tr:conteneur:up'),
+    prom('slo_tr:conteneur:lent'),
+    prom(`max by (conteneur) (label_replace(probe_duration_seconds{${SONDES}}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`),
     instantane('slo_tr:categorie_.+', 'categorie'),
     prom(dispoExpr(`${r.seconds}s`)),
     promRange(dispoExpr(`${pas}s`), pas),
@@ -635,6 +673,9 @@ async function loadCategories() {
   const resMap = cats_tr['slo_tr:categorie_budget_restant:minutes'] || {};
   const burnMap = cats_tr['slo_tr:categorie_burn_rate:1h'] || {};
   const latMap = parCle(latence, 'conteneur');
+  const lentMap = parCle(lentRes, 'conteneur');
+  const latNowMap = parCle(latNow, 'conteneur');
+  const lentsCat = cats_tr['slo_tr:categorie_conteneurs:lents'] || {};
   const cpuMap = parCle(cpu, 'name'); const memMap = parCle(mem, 'name');
   const budgetTotal = (1 - SLO_TARGET) * 43200;
 
@@ -689,7 +730,9 @@ async function loadCategories() {
     const nom = htmlEl('div', 'avail-cell-name', null, sum);
     badge(nom, defaut ? 'critical' : 'good', k).classList.add('avail-name');
     const up = liste.filter((c) => upMap[c] === 1).length;
-    htmlEl('div', 'avail-url', `${up} / ${liste.length} conteneurs UP${defaut ? ' · en défaut' : ''}`, nom);
+    const nbLents = lentsCat[k] || 0;
+    htmlEl('div', 'avail-url', `${up} / ${liste.length} conteneurs UP${defaut ? ' · en défaut' : ''}`
+      + `${nbLents > 0 ? ` · ${num(nbLents, 0)} trop lent${nbLents > 1 ? 's' : ''}` : ''}`, nom);
 
     const hc = histoCat(liste);
     const dispoPer = hc.length ? hc.reduce((s, [, v]) => s + v, 0) / hc.length : null;
@@ -725,9 +768,15 @@ async function loadCategories() {
       const row = htmlEl('div', 'ct-row', null, corps);
       const n = htmlEl('div', 'avail-cell-name', null, row);
       badge(n, ok ? 'good' : 'critical', NOMS[c] || c).classList.add('avail-name');
-      htmlEl('div', 'avail-url', `${c} · ${SOURCE(c)}`, n);
+      // Sonde réussie mais trop lente : en défaut, et le dire (sinon « répond » prête à confusion)
+      const lent = lentMap[c] === 1;
+      htmlEl('div', 'avail-url', lent
+        ? `${c} · trop lent : ${num(latNowMap[c], 2)} s, seuil ${seuilTexte()}`
+        : `${c} · ${SOURCE(c)}`, n);
       htmlEl('span', 'num col-1', pct(perMap[c], 2), row);
-      htmlEl('span', 'num col-2', latMap[c] === undefined ? '—' : `${num(latMap[c] * 1000, 0)} ms`, row);
+      const lat = htmlEl('span', 'num col-2', latMap[c] === undefined ? '—'
+        : latMap[c] >= 1 ? `${num(latMap[c], 2)} s` : `${num(latMap[c] * 1000, 0)} ms`, row);
+      if (latMap[c] > latenceSeuil) lat.classList.add('below');
       htmlEl('span', 'num col-3', cpuMap[c] === undefined ? '—' : `${num(cpuMap[c], cpuMap[c] < 10 ? 1 : 0)} %`, row);
       htmlEl('span', 'num col-4', memMap[c] === undefined ? '—' : octets(memMap[c]), row);
       frise(row, histMap[c] || [], `Historique de disponibilité de ${NOMS[c] || c}`, t0, r.seconds);
@@ -918,12 +967,12 @@ async function loadFraicheur() {
 
 function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur }) {
   let level = 'good';
-  let label = 'Infrastructure opérationnelle : les 20 conteneurs répondent';
+  let label = `Infrastructure opérationnelle : les 20 conteneurs répondent en moins de ${seuilTexte()}`;
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
   const down = Math.max(categories.down, infra.injoignables);
   if (down > 0 || critical > 0) {
     level = 'critical';
-    label = down > 0 ? `Infrastructure en défaut : ${down} conteneur(s) injoignable(s)` : `Incident : ${critical} alerte(s) critique(s)`;
+    label = down > 0 ? `Infrastructure en défaut : ${defautTexte(down, Math.min(down, infra.lents || 0))}` : `Incident : ${critical} alerte(s) critique(s)`;
   } else if (infra.restant !== null && infra.restant <= 0) {
     level = 'warning';
     label = 'Budget de l\'infrastructure épuisé';
@@ -978,7 +1027,7 @@ async function refresh() {
   setGlobalStatus({
     alerts: alerts || [],
     categories: categories || { down: 0, sousObjectif: 0 },
-    infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0 },
+    infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0, lents: 0 },
     chaos: !!chaos,
     fraicheur,
   });

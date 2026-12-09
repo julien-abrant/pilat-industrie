@@ -116,6 +116,7 @@ main { padding-bottom: 32px; }
 .card:hover { border-color: #d8c3a4; }
 .loading .card { opacity: .65; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+.grid-2 > .wide { grid-column: 1 / -1; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .grid-3.spaced { margin-top: 14px; }
 .slo-grid { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)); gap: 14px; }
@@ -197,7 +198,7 @@ main { padding-bottom: 32px; }
 .cat-row.head { padding: 10px 0 6px 22px; }
 .cat-row.head > *, .ct-row.head > * { white-space: nowrap; }
 .cat-row .num, .ct-row .num { text-align: right; font-variant-numeric: tabular-nums; font-size: .88rem; }
-.cat-row .num.below { color: var(--critical); font-weight: 600; }
+.cat-row .num.below, .ct-row .num.below { color: var(--critical); font-weight: 600; }
 .cat { border-top: 1px solid var(--line); }
 .cat > summary { list-style: none; cursor: pointer; padding-left: 22px; position: relative; border-radius: 6px; }
 .cat > summary::-webkit-details-marker { display: none; }

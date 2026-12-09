@@ -20,7 +20,7 @@ Ce guide présente l'engagement de disponibilité (SLO) de SRV-PILAT : le SLO gl
 
 ## En une minute (pour un non-technicien)
 
-- **L'engagement** : l'infrastructure doit être complète au moins 99,9 % du temps, c'est-à-dire que **ses 20 conteneurs répondent tous**. Un seul conteneur injoignable, et toute l'infrastructure est en défaut. On le mesure sur les 30 derniers jours.
+- **L'engagement** : l'infrastructure doit être complète au moins 99,9 % du temps, c'est-à-dire que **ses 20 conteneurs répondent tous, en moins d'une seconde**. Un seul conteneur injoignable ou trop lent, et toute l'infrastructure est en défaut : un service qui met 5 secondes à répondre n'est pas disponible pour celui qui l'attend. On le mesure sur les 30 derniers jours.
 - **Le détail par catégorie** : le même engagement s'applique à chacune des six catégories du portail (Applications, Supervision…). On voit ainsi quelle partie de l'infrastructure consomme le budget, puis quel conteneur, et ses logs.
 - **Le budget d'erreur**, c'est la marge qu'on s'autorise : 0,1 % du temps, soit **43 minutes de défaut par mois** pour toute l'infrastructure.
 - Ce budget se **dépense** : une panne, une mise à jour ratée ou un redémarrage en consomment une partie. Tant qu'il en reste, l'équipe peut prendre des risques (nouvelles versions, maintenance). Quand il est épuisé, la priorité passe à la fiabilité, avant les nouveautés.
@@ -32,18 +32,18 @@ L'idée centrale : viser 100 % est impossible et coûte très cher. On décide p
 
 | Terme | Définition | Ici |
 | --- | --- | --- |
-| **SLI** (indicateur) | Une mesure du service vu par l'utilisateur, exprimée en ratio | Part des minutes où les 20 conteneurs répondent tous |
+| **SLI** (indicateur) | Une mesure du service vu par l'utilisateur, exprimée en ratio | Part des minutes où les 20 conteneurs répondent tous, en moins de 1 s |
 | **SLO** (objectif) | La valeur cible du SLI, sur une période | 99,9 % sur 30 jours glissants |
 | **Budget d'erreur** | 1 − SLO : la part d'échecs tolérée | 0,1 %, soit 43,2 min sur 30 jours (0,001 × 43 200 min) |
 | **Burn rate** | Taux d'échec observé ÷ taux autorisé | 1 = rythme normal ; 14,4 = 2 % du budget mensuel en 1 h |
 
 ## Le SLO global de l'infrastructure
 
-**La règle** : tant que 100 % des conteneurs ne sont pas UP, l'infrastructure est en défaut. Chaque minute, sa disponibilité est celle du conteneur le moins disponible (`min()` sur les 20 conteneurs). Une minute où un seul conteneur échoue à toutes ses sondes coûte une minute de budget, qu'un conteneur ou dix soient tombés.
+**La règle** : tant que 100 % des conteneurs ne sont pas UP, l'infrastructure est en défaut. UP veut dire : le conteneur répond, **et en moins de 1 s** ([la latence](#la-latence--répondre-à-temps)). Chaque minute, sa disponibilité est celle du conteneur le moins disponible (`min()` sur les 20 conteneurs). Une minute où un seul conteneur échoue à toutes ses sondes coûte une minute de budget, qu'un conteneur ou dix soient tombés.
 
 | | Valeur |
 | --- | --- |
-| SLI | Part des minutes où les 20 conteneurs répondent tous |
+| SLI | Part des minutes où les 20 conteneurs répondent tous, en moins de 1 s |
 | SLO | 99,9 % sur 30 jours glissants |
 | Budget | 43,2 min de défaut sur 30 jours, pour toute l'infrastructure |
 | Alertes | `SLOInfraBudgetBrule` (burn rate > 14,4 sur 1 h et sur 5 min), `SLOInfraBudgetEpuise` (budget épuisé) |
@@ -51,10 +51,12 @@ L'idée centrale : viser 100 % est impossible et coûte très cher. On décide p
 Les règles sont dans [apps/prometheus/rules/slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) :
 
 ```promql
-# Disponibilité de l'infrastructure sur une minute : celle du conteneur le moins disponible
+# Disponibilité de l'infrastructure sur une minute : celle du conteneur le moins disponible.
+# Une sonde réussie en plus de 1 s compte comme un échec (« <= bool 1 »).
 # DISPO_1M = slo:infra_disponible:ratio_rate1m
 min(
-  max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]),
+  max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"}
+      * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]),
     "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))
   or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]),
     "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))
@@ -71,7 +73,7 @@ sum_over_time((1 - DISPO_1M)[30d:1m])
 | --- | --- |
 | `slo:infra:objectif` | L'objectif, 0.999 |
 | `slo:infra_disponible:ratio_rate1m` | Disponibilité de l'infrastructure sur la dernière minute (1 = complète) |
-| `slo:infra_conteneurs:suivis`, `…:injoignables` | Nombre de conteneurs suivis, et de conteneurs dont la dernière sonde ou collecte a échoué |
+| `slo:infra_conteneurs:suivis`, `…:injoignables` | Nombre de conteneurs suivis, et de conteneurs dont la dernière sonde ou collecte a échoué, ou dont la sonde a duré plus de 1 s |
 | `slo:infra_sli:ratio_rate5m`, `…1h`, `…30d` | SLI sur 5 min, 1 h et 30 jours |
 | `slo:infra_burn_rate:5m`, `…1h` | Burn rate |
 | `slo:infra_budget_total:minutes`, `…_consomme:…`, `…_restant:…` | Budget : 43,2 min, minutes consommées, minutes restantes (et `slo:infra_budget_restant:ratio`) |
@@ -84,7 +86,7 @@ Le budget global se consomme forcément plus vite que celui de chaque catégorie
 
 ## Les SLO par catégorie
 
-Les 20 conteneurs sont rangés dans les **six catégories du portail** : Applications, Supervision, Collecte, Stockage, Outils IT et Tests ([liste](architecture.md#catalogue-des-applications)). Chaque catégorie a son SLO, sur la même règle que l'infrastructure : **elle est en défaut dès qu'un seul de ses conteneurs ne répond pas**. Même objectif (99,9 % sur 30 jours) et même budget (43,2 min) pour chacune.
+Les 20 conteneurs sont rangés dans les **six catégories du portail** : Applications, Supervision, Collecte, Stockage, Outils IT et Tests ([liste](architecture.md#catalogue-des-applications)). Chaque catégorie a son SLO, sur la même règle que l'infrastructure : **elle est en défaut dès qu'un seul de ses conteneurs ne répond pas, ou en plus de 1 s**. Même objectif (99,9 % sur 30 jours) et même budget (43,2 min) pour chacune.
 
 Les conteneurs, eux, n'ont **pas de SLO propre** : on affiche seulement leur état, leur disponibilité sur la période et leurs logs, pour trouver lequel met sa catégorie en défaut.
 
@@ -97,6 +99,22 @@ La disponibilité d'un conteneur se mesure avec le meilleur signal disponible :
 | Collecte Prometheus réussie | node-exporter, cadvisor, nginx-exporter, otel-collector, alloy, blackbox-exporter | `up` |
 
 Pourquoi une sonde, et pas les compteurs de l'application : un serveur ne peut compter que les requêtes qu'il reçoit. S'il est arrêté ou figé, il n'enregistre aucune erreur et un SLI calculé de l'intérieur resterait à 100 % pendant toute la panne. La sonde, elle, échoue, et le SLI chute.
+
+### La latence : répondre à temps
+
+Répondre ne suffit pas : un conteneur qui répond en 4 secondes est, pour celui qui l'attend, aussi indisponible qu'un conteneur arrêté. **Une sonde réussie mais plus lente que 1 s compte donc comme un échec** : le conteneur est en défaut, et sa catégorie et l'infrastructure avec lui. C'est la « vraie » disponibilité : le service répond, et à temps.
+
+| | |
+| --- | --- |
+| Mesure | `probe_duration_seconds` de la sonde Blackbox (HTTP ou TCP), relevée toutes les 15 s |
+| Seuil | 1 s, le même que l'alerte `SiteLent`. Il laisse une large marge : en temps normal, les sondes durent de 1 à 5 ms, GLPI environ 20 ms (p95 mesuré sur SRV-PILAT) |
+| Calcul | Disponible = `probe_success × (probe_duration_seconds <= 1)` |
+| Collecteurs | Pas de seuil pour les six collecteurs suivis par `up` : leur collecte échoue déjà au-delà du délai de Prometheus |
+| Sonde en échec | Elle attend le délai de Blackbox (5 s) : déjà comptée injoignable, sa durée n'est pas une latence |
+
+Le seuil s'applique à chaque sonde, pas à une moyenne : une sonde lente sur quatre dans la minute coûte 15 secondes de budget. Le tableau de bord SRE distingue les deux causes de défaut : « injoignable » et « trop lent ».
+
+**Ce que ce n'est pas** : un SLO de latence des utilisateurs (p95 des requêtes de demo-flask, par exemple). La sonde mesure une requête légère (`/health`, `/ready`…) depuis le réseau Docker : elle voit un conteneur figé, saturé ou en file d'attente, pas la lenteur d'une page métier en particulier.
 
 **La catégorie d'un conteneur** est donnée par une table écrite dans les règles (`label_replace` sur le nom du conteneur), qui doit suivre le `category` de chaque `terraform/app-*.tf` (label Docker `pilat.category`, celui que lit le portail). Elle n'est pas lue dans les labels Docker de cAdvisor pour que l'historique, y compris l'historique simulé, soit classé lui aussi. Un conteneur absent de la table tombe dans une catégorie « Autres ».
 
@@ -114,7 +132,7 @@ Les règles de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) recalcule
 
 [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) calcule **le même SLO** (mêmes conteneurs, mêmes catégories, même objectif, même budget) **toutes les 15 s**, au rythme des sondes. C'est lui qu'affiche le [tableau de bord SRE](sre-dashboard.md#fiabilité-des-chiffres) ; `slo-infra.yml` reste pour les alertes et Grafana.
 
-**Le principe** : à chaque évaluation, une règle enregistre la part de défaut de ses 15 secondes : 0,25 min si un conteneur ne répond pas, 0 sinon. Une autre enregistre les minutes mesurées (0,25). Les fenêtres sont des sommes de ces enregistrements, sans sous-requête :
+**Le principe** : à chaque évaluation, une règle enregistre la part de défaut de ses 15 secondes : 0,25 min si un conteneur ne répond pas à temps, 0 sinon. Une autre enregistre les minutes mesurées (0,25). Les fenêtres sont des sommes de ces enregistrements, sans sous-requête :
 
 ```promql
 # SLI sur une fenêtre (5m, 1h, 30d)
@@ -135,7 +153,10 @@ sum_over_time(slo_tr:infra_defaut:minutes[30d])
 
 | Série (`slo_tr:`) | Contenu |
 | --- | --- |
-| `conteneur:up` | État de chaque conteneur à l'instant de l'évaluation, avec sa catégorie |
+| `latence_seuil:secondes` | Le seuil de latence, 1 s |
+| `conteneur:up` | État de chaque conteneur à l'instant de l'évaluation, avec sa catégorie : 1 s'il répond en moins de 1 s |
+| `conteneur:lent` | 1 si la sonde a réussi mais en plus de 1 s : le conteneur est en défaut parce que lent |
+| `infra_conteneurs:injoignables`, `…:lents` | Conteneurs en défaut (injoignables ou trop lents : le nom date d'avant le seuil), et dont trop lents |
 | `infra_defaut:minutes`, `infra_mesure:minutes` | Minutes de défaut et minutes mesurées de l'intervalle (0,25 en direct, 1 dans l'historique simulé) |
 | `infra_sli:ratio_5m`, `…_1h`, `…_30d` | SLI sur 5 min, 1 h et 30 jours |
 | `infra_burn_rate:5m`, `…1h` | Burn rate |
@@ -176,7 +197,7 @@ scalar(slo:infra_budget_total:minutes) - slo:categorie_budget_consomme:minutes
 | `slo:conteneur:up` | État de chaque conteneur (1 ou 0, dernière sonde), avec ses labels `conteneur` et `categorie` |
 | `slo:conteneur_disponible:ratio_rate1m` | Disponibilité de chaque conteneur sur la dernière minute : sert aux frises, pas au SLO |
 | `slo:categorie_disponible:ratio_rate1m` | Disponibilité de chaque catégorie sur la dernière minute |
-| `slo:categorie_conteneurs:suivis`, `…:injoignables` | Nombre de conteneurs de la catégorie, et de ceux dont la dernière sonde a échoué |
+| `slo:categorie_conteneurs:suivis`, `…:injoignables` | Nombre de conteneurs de la catégorie, et de ceux dont la dernière sonde a échoué ou a duré plus de 1 s |
 | `slo:categorie_sli:ratio_rate5m`, `…1h`, `…30d` | SLI sur 5 min, 1 h et 30 jours |
 | `slo:categorie_burn_rate:5m`, `…1h` | Burn rate |
 | `slo:categorie_budget_consomme:minutes`, `…_restant:minutes`, `…_restant:ratio` | Minutes de défaut sur 30 jours, minutes restantes, et part des 43,2 min |
@@ -212,7 +233,7 @@ Les alertes des SLO (global et par catégorie) sont dans [slo-infra.yml](../apps
 
 | Panneau Grafana | Ce qu'il montre |
 | --- | --- |
-| État de l'infrastructure | « Opérationnelle » en vert, ou « En défaut » en rouge dès qu'un conteneur ne répond pas |
+| État de l'infrastructure | « Opérationnelle » en vert, ou « En défaut » en rouge dès qu'un conteneur ne répond pas, ou en plus de 1 s |
 | Conteneurs UP, SLI sur 30 jours, Budget d'erreur restant, Burn rate sur 1 h | Les chiffres clés d'un coup d'œil |
 | Infrastructure disponible | Une frise : verte quand les 20 conteneurs répondent, rouge sinon |
 | Budget d'erreur restant, Burn rate, SLI face à l'objectif | Leur évolution : chaque défaut laisse une marche sur le budget |
@@ -272,6 +293,7 @@ Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client, et le
 | Objectif (ex. 99,5 %) | `slo:infra:objectif` dans [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) (il vaut aussi pour les catégories) et `slo_tr:objectif` dans [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml), `SLO_TARGET` dans [app.js](../apps/sre-dashboard/static/app.js), et les seuils des tableaux Grafana |
 | Ajouter un conteneur | Son URL dans le job `blackbox-http` (ou `blackbox-tcp`) de [prometheus.yml](../apps/prometheus/prometheus.yml) : il entre tout seul dans le SLO global. Sa catégorie (le `category` de son `terraform/app-*.tf`) va dans la table `label_replace` de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml), sinon il tombe dans « Autres » ; même table dans [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml). Son nom lisible va dans la table `NOMS` d'`app.js` |
 | Ajouter une catégorie | Une ligne `label_replace` dans chaque expression de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) et dans `slo_tr:conteneur:up` de [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml), et son rang dans `CATEGORIES` d'`app.js` |
+| Seuil de latence (1 s) | `slo_tr:latence_seuil:secondes` dans [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) (le tableau de bord SRE le lit), les `<= bool 1` de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) et des deux panneaux de disponibilité de [slo-infra.json](../apps/grafana/dashboards/sre-pilat/slo-infra.json), `LATENCE_SEUIL` dans [simuler.py](../apps/prometheus/historique/simuler.py), et les textes « 1 s » d'[index.html](../apps/sre-dashboard/static/index.html) |
 | Seuils d'alerte | Règle `SLOInfraBudgetBrule` (14,4 sur 1 h et 5 min). Le *SRE Workbook* ajoute souvent une alerte plus lente : burn rate > 6 sur 6 h et 30 min |
 | Fenêtre de 30 jours | Règles `ratio_rate30d` et budget (`[30d]`, 43 200 = minutes en 30 jours), rétention `--storage.tsdb.retention.time` dans [app-prometheus.tf](../terraform/app-prometheus.tf) |
 

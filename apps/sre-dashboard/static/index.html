@@ -47,7 +47,7 @@
     <section class="section" aria-labelledby="slo-title">
       <div class="section-head">
         <h2 id="slo-title">Engagement de service — infrastructure SRV-PILAT</h2>
-        <p class="muted">SLO : les 20 conteneurs répondent tous, 99,9 % du temps sur 30 jours glissants · un seul conteneur injoignable met l'infrastructure en défaut · chiffres recalculés toutes les 15 s · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-infra" data-host-link="3000:/d/sre-slo-infra">détail dans Grafana</a></p>
+        <p class="muted">SLO : les 20 conteneurs répondent tous, en moins de 1 s, 99,9 % du temps sur 30 jours glissants · un seul conteneur injoignable ou trop lent met l'infrastructure en défaut · chiffres recalculés toutes les 15 s · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-infra" data-host-link="3000:/d/sre-slo-infra">détail dans Grafana</a></p>
       </div>
       <div class="slo-grid">
         <article class="card hero-card" id="budget-card">
@@ -72,6 +72,7 @@
         <article class="card chart-card" id="chart-burn"></article>
         <article class="card chart-card" id="chart-sli"></article>
         <article class="card chart-card" id="chart-down"></article>
+        <article class="card chart-card wide" id="chart-latence"></article>
       </div>
     </section>
 
@@ -79,7 +80,7 @@
     <section class="section" aria-labelledby="cat-title">
       <div class="section-head">
         <h2 id="cat-title">SLO par catégorie</h2>
-        <p class="muted">Les catégories du portail · une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas · 99,9 % sur 30 jours, soit 43,2 min de budget chacune · ouvrez une catégorie pour voir ses conteneurs et leurs logs · chaque case couvre 1/48 de la période · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-categories" data-host-link="3000:/d/sre-slo-categories">détail dans Grafana</a></p>
+        <p class="muted">Les catégories du portail · une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas en moins de 1 s · 99,9 % sur 30 jours, soit 43,2 min de budget chacune · ouvrez une catégorie pour voir ses conteneurs et leurs logs · chaque case couvre 1/48 de la période · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-categories" data-host-link="3000:/d/sre-slo-categories">détail dans Grafana</a></p>
       </div>
       <article class="card" id="categories"></article>
     </section>

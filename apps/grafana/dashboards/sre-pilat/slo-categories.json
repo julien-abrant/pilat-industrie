@@ -1,7 +1,7 @@
 {
   "uid": "sre-slo-categories",
   "title": "SLO par catégorie",
-  "description": "SLO de disponibilité de chaque catégorie du portail : une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas. 99,9 % sur 30 jours, soit 43,2 min de budget chacune. Puis l'état et les logs de chaque conteneur. Règles : apps/prometheus/rules/slo-infra.yml",
+  "description": "SLO de disponibilité de chaque catégorie du portail : une catégorie est en défaut dès qu'un de ses conteneurs ne répond pas, ou répond en plus de 1 s. 99,9 % sur 30 jours, soit 43,2 min de budget chacune. Puis l'état et les logs de chaque conteneur. Règles : apps/prometheus/rules/slo-infra.yml",
   "tags": ["sre-pilat", "slo", "categories"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -179,7 +179,7 @@
       "gridPos": { "x": 0, "y": 43, "w": 24, "h": 5 },
       "options": {
         "mode": "markdown",
-        "content": "**Chaque catégorie du portail a son engagement** : tous ses conteneurs répondent 99,9 % du temps sur 30 jours, soit **43,2 minutes de défaut permises**. Un seul conteneur injoignable, et la catégorie est en défaut. Les conteneurs n'ont pas de SLO propre : le bas de page montre leur état, leur consommation et leurs logs.\n\nChoisissez une catégorie ou un conteneur en haut de page. Le SLO global est dans le tableau *SLO de l'infrastructure* ; le tableau de bord SRE (port 8090) reprend ces chiffres. Détails : `docs/slo.md`."
+        "content": "**Chaque catégorie du portail a son engagement** : tous ses conteneurs répondent 99,9 % du temps sur 30 jours, soit **43,2 minutes de défaut permises**. Un seul conteneur injoignable ou trop lent (sonde de plus de 1 s), et la catégorie est en défaut. Les conteneurs n'ont pas de SLO propre : le bas de page montre leur état, leur consommation et leurs logs.\n\nChoisissez une catégorie ou un conteneur en haut de page. Le SLO global est dans le tableau *SLO de l'infrastructure* ; le tableau de bord SRE (port 8090) reprend ces chiffres. Détails : `docs/slo.md`."
       }
     }
   ]

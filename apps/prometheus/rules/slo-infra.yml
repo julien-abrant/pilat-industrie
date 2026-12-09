@@ -15,6 +15,11 @@
 # alloy et blackbox-exporter. Chaque minute, celle d'un ensemble est celle de son conteneur
 # le moins disponible (min). Les conteneurs n'ont pas de SLO propre : seulement leur état.
 #
+# Latence : une sonde réussie mais plus lente que 1 s compte comme un échec (« <= bool 1 ») :
+# disponible = répond, et à temps. D'où la sous-requête [1m:15s] (une valeur par sonde) au lieu
+# de [1m]. Même seuil dans slo-temps-reel.yml (slo_tr:latence_seuil:secondes), simuler.py,
+# le tableau de bord SRE et les tableaux Grafana : le changer partout.
+#
 # Catégories : la table ci-dessous (label_replace) doit suivre le category des fichiers
 # terraform/app-*.tf. Elle est écrite ici, et non lue dans cAdvisor, pour s'appliquer aussi
 # à l'historique : les fenêtres sont calculées sur les sondes brutes, minute par minute.
@@ -31,7 +36,7 @@ groups:
       - record: slo:conteneur:up
         expr: |
           label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"}, "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -44,7 +49,7 @@ groups:
       - record: slo:conteneur_disponible:ratio_rate1m
         expr: |
           label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -55,7 +60,7 @@ groups:
 
       # --- Global ------------------------------------------------------------------------------
       - record: slo:infra_disponible:ratio_rate1m
-        expr: min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)")))
+        expr: min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)")))
 
       - record: slo:infra_conteneurs:suivis
         expr: count(slo:conteneur:up)
@@ -64,10 +69,10 @@ groups:
         expr: count(slo:conteneur:up == 0) or vector(0)
 
       - record: slo:infra_sli:ratio_rate5m
-        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[5m:1m])
+        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[5m:1m])
 
       - record: slo:infra_sli:ratio_rate1h
-        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[1h:1m])
+        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[1h:1m])
 
       - record: slo:infra_burn_rate:5m
         expr: (1 - slo:infra_sli:ratio_rate5m) / (1 - scalar(slo:infra:objectif))
@@ -80,7 +85,7 @@ groups:
         expr: |
           min by (categorie) (
             label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -100,7 +105,7 @@ groups:
         expr: |
           avg_over_time((min by (categorie) (
             label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -114,7 +119,7 @@ groups:
         expr: |
           avg_over_time((min by (categorie) (
             label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -139,12 +144,12 @@ groups:
 
       # --- Global ------------------------------------------------------------------------------
       - record: slo:infra_sli:ratio_rate30d
-        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[30d:1m])
+        expr: avg_over_time((min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[30d:1m])
 
       # Minutes de défaut sur 30 jours : somme, minute par minute, de la part de la minute
       # pendant laquelle le conteneur le moins disponible ne répondait pas.
       - record: slo:infra_budget_consomme:minutes
-        expr: sum_over_time((1 - min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[30d:1m])
+        expr: sum_over_time((1 - min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))))[30d:1m])
 
       - record: slo:infra_budget_restant:minutes
         expr: slo:infra_budget_total:minutes - slo:infra_budget_consomme:minutes
@@ -157,7 +162,7 @@ groups:
         expr: |
           avg_over_time((min by (categorie) (
             label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -171,7 +176,7 @@ groups:
         expr: |
           sum_over_time((1 - min by (categorie) (
             label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(avg_over_time(probe_success{job=~"blackbox-http|blackbox-tcp"}[1m]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace(avg_over_time((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool 1))[1m:15s]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}[1m]), "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),

@@ -52,6 +52,8 @@ CATEGORIES = {
 COLLECTE_JOBS = {"node": "node-exporter", "cadvisor": "cadvisor", "nginx": "nginx-exporter",
                  "otel-collector": "otel-collector", "alloy": "alloy", "blackbox-exporter": "blackbox-exporter"}
 SONDES_JOBS = 'job=~"blackbox-http|blackbox-tcp"'
+# Au-delà de cette durée, une sonde réussie compte comme un échec (slo_tr:latence_seuil:secondes)
+LATENCE_SEUIL = 1.0
 
 
 def conteneur_de(instance):
@@ -396,12 +398,17 @@ def generer(args):
                                 for i in range(n)]))
 
     # --- Séries enregistrées des SLO (rules/slo-infra.yml), minute par minute -----------
-    # Disponibilité d'un conteneur : sa sonde (HTTP ou TCP), sinon le up de son job.
-    dispo = {}
+    # Disponibilité d'un conteneur : sa sonde (HTTP ou TCP) réussie en moins de LATENCE_SEUIL,
+    # sinon le up de son job.
+    durees = {lab["instance"]: vals for nom, lab, vals in series_sondes if nom == "probe_duration_seconds"}
+    dispo, lent = {}, {}
     for nom, lab, vals in series_sondes:
         if nom == "probe_success":
             c = conteneur_de(lab["instance"])
-            dispo[c] = vals if c not in dispo else [max(a, b) for a, b in zip(dispo[c], vals)]
+            d = durees[lab["instance"]]
+            a_temps = [s if t <= LATENCE_SEUIL else 0.0 for s, t in zip(vals, d)]
+            dispo[c] = a_temps if c not in dispo else [max(a, b) for a, b in zip(dispo[c], a_temps)]
+            lent[c] = [1.0 if s and t > LATENCE_SEUIL else 0.0 for s, t in zip(vals, d)]
     par_up = {}
     for lab, vals in series_up:
         c = COLLECTE_JOBS.get(lab.get("job"))
@@ -423,6 +430,7 @@ def generer(args):
         conso = fenetre(array("d", (1 - v for v in r1m)), 43200)
         restant = array("d", (BUDGET_TOTAL - c for c in conso))
         ko = array("d", (sum(1 for col in cols if col[i] == 0) for i in range(n)))
+        lents = array("d", (sum(lent[c][i] for c in conteneurs if c in lent) for i in range(n)))
         burn = lambda sli: array("d", ((1 - s) / (1 - OBJECTIF) for s in sli))
         out = [
             (f"slo:{prefixe}_disponible:ratio_rate1m", r1m),
@@ -445,6 +453,7 @@ def generer(args):
             (f"slo_tr:{prefixe}_mesure:minutes", array("d", [1.0]) * n),
             (f"slo_tr:{prefixe}_conteneurs:suivis", array("d", [len(cols)]) * n),
             (f"slo_tr:{prefixe}_conteneurs:injoignables", ko),
+            (f"slo_tr:{prefixe}_conteneurs:lents", lents),
             (f"slo_tr:{prefixe}_sli:ratio_5m", sli5),
             (f"slo_tr:{prefixe}_sli:ratio_1h", sli1h),
             (f"slo_tr:{prefixe}_sli:ratio_30d", array("d", (1 - c / m for c, m in zip(conso, mesure30)))),
@@ -460,7 +469,8 @@ def generer(args):
     series_slo = [("slo:infra:objectif", {}, array("d", [OBJECTIF]) * n),
                   ("slo:infra_budget_total:minutes", {}, array("d", [BUDGET_TOTAL]) * n),
                   ("slo_tr:objectif", {}, array("d", [OBJECTIF]) * n),
-                  ("slo_tr:budget_total:minutes", {}, array("d", [BUDGET_TOTAL]) * n)]
+                  ("slo_tr:budget_total:minutes", {}, array("d", [BUDGET_TOTAL]) * n),
+                  ("slo_tr:latence_seuil:secondes", {}, array("d", [LATENCE_SEUIL]) * n)]
     for c in sorted(dispo):
         lab = {"conteneur": c, "categorie": categorie_de.get(c, "Autres")}
         series_slo.append(("slo:conteneur:up", lab, dispo[c]))

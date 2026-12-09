@@ -9,7 +9,7 @@
 # Ici, chaque évaluation (toutes les 15 s) enregistre la part de défaut de ses 15 secondes.
 # Les fenêtres (5 min, 1 h, 30 jours) sont des sommes de ces enregistrements, sans sous-requête :
 #
-#   slo_tr:*_defaut:minutes   minutes de défaut de l'intervalle : 0,25 si un conteneur ne répond pas
+#   slo_tr:*_defaut:minutes   minutes de défaut de l'intervalle : 0,25 si un conteneur ne répond pas à temps
 #   slo_tr:*_mesure:minutes   minutes mesurées de l'intervalle : 0,25
 #   SLI d'une fenêtre         1 − somme des défauts / somme des minutes mesurées
 #   Budget consommé           somme des défauts sur 30 jours
@@ -18,6 +18,12 @@
 # Un intervalle sans évaluation (Prometheus arrêté) ne compte ni pour ni contre, comme avant.
 # historique/simuler.py écrit ces séries à la minute (défaut de 0 à 1, mesuré 1) : les sommes
 # restent justes quelle que soit la résolution des échantillons.
+#
+# Disponible = répond, et à temps : une sonde réussie mais plus lente que le seuil de latence
+# (slo_tr:latence_seuil:secondes, 1 s) compte comme un échec. Un service qui met 5 s à répondre
+# n'est pas disponible pour son utilisateur. Le seuil vaut pour les sondes HTTP et TCP ; les six
+# collecteurs (up) n'en ont pas : leur collecte échoue déjà au-delà du délai de Prometheus.
+# Même seuil dans slo-infra.yml, historique/simuler.py et le tableau de bord : le changer partout.
 #
 # Une seule différence de définition avec slo-infra.yml : une sonde que Prometheus n'a pas pu
 # relever (up = 0 sur les jobs blackbox-http et blackbox-tcp) compte comme un échec, au lieu de
@@ -36,11 +42,15 @@ groups:
       - record: slo_tr:budget_total:minutes
         expr: (1 - slo_tr:objectif) * 43200
 
-      # --- État de chaque conteneur à l'instant de l'évaluation (1 = répond) --------------------
+      # Au-delà de cette durée de sonde, le conteneur est en défaut même s'il a répondu
+      - record: slo_tr:latence_seuil:secondes
+        expr: vector(1)
+
+      # --- État de chaque conteneur à l'instant de l'évaluation (1 = répond à temps) ------------
       - record: slo_tr:conteneur:up
         expr: |
           label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
-              (max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"} or (up{job=~"blackbox-http|blackbox-tcp"} * 0), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+              (max by (conteneur) (label_replace((probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} <= bool scalar(slo_tr:latence_seuil:secondes))) or (up{job=~"blackbox-http|blackbox-tcp"} * 0), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
             "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
             "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
             "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
@@ -49,12 +59,25 @@ groups:
             "categorie", "Tests", "conteneur", "toxiproxy"),
             "categorie", "Autres", "categorie", "")
 
+      # 1 = la sonde a réussi, mais au-delà du seuil de latence : en défaut parce que lent (0 sinon,
+      # y compris pour les collecteurs, sans seuil). Pour l'affichage : le défaut est déjà dans up.
+      - record: slo_tr:conteneur:lent
+        expr: |
+          (slo_tr:conteneur:up * 0 + on (conteneur) group_left ()
+            max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"} * (probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"} > bool scalar(slo_tr:latence_seuil:secondes)), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")))
+          or slo_tr:conteneur:up * 0
+
       # --- Global : en défaut dès qu'un conteneur ne répond pas --------------------------------
       - record: slo_tr:infra_conteneurs:suivis
         expr: count(slo_tr:conteneur:up)
 
+      # En défaut : injoignables ou trop lents (le nom date d'avant le seuil de latence)
       - record: slo_tr:infra_conteneurs:injoignables
         expr: count(slo_tr:conteneur:up == 0) or (slo_tr:infra_conteneurs:suivis * 0)
+
+      # Dont trop lents
+      - record: slo_tr:infra_conteneurs:lents
+        expr: count(slo_tr:conteneur:lent == 1) or (slo_tr:infra_conteneurs:suivis * 0)
 
       - record: slo_tr:infra_mesure:minutes
         expr: slo_tr:infra_conteneurs:suivis * 0 + 0.25
@@ -96,6 +119,9 @@ groups:
 
       - record: slo_tr:categorie_conteneurs:injoignables
         expr: count by (categorie) (slo_tr:conteneur:up == 0) or (slo_tr:categorie_conteneurs:suivis * 0)
+
+      - record: slo_tr:categorie_conteneurs:lents
+        expr: count by (categorie) (slo_tr:conteneur:lent == 1) or (slo_tr:categorie_conteneurs:suivis * 0)
 
       - record: slo_tr:categorie_mesure:minutes
         expr: slo_tr:categorie_conteneurs:suivis * 0 + 0.25

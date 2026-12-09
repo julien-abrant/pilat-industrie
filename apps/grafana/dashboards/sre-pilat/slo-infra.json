@@ -1,7 +1,7 @@
 {
   "uid": "sre-slo-infra",
   "title": "SLO de l'infrastructure",
-  "description": "SLO global de SRV-PILAT : l'infrastructure est en défaut dès qu'un seul des 20 conteneurs ne répond pas. Objectif 99,9 % sur 30 jours, soit 43,2 min de budget. Règles : apps/prometheus/rules/slo-infra.yml",
+  "description": "SLO global de SRV-PILAT : l'infrastructure est en défaut dès qu'un seul des 20 conteneurs ne répond pas, ou répond en plus de 1 s. Objectif 99,9 % sur 30 jours, soit 43,2 min de budget. Règles : apps/prometheus/rules/slo-infra.yml",
   "tags": ["sre-pilat", "slo", "infrastructure"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -13,7 +13,7 @@
   "panels": [
     {
       "id": 1, "type": "stat", "title": "État de l'infrastructure",
-      "description": "En défaut dès que la dernière sonde ou collecte d'un seul conteneur a échoué.",
+      "description": "En défaut dès que la dernière sonde ou collecte d'un seul conteneur a échoué, ou que sa sonde a duré plus de 1 s.",
       "gridPos": { "x": 0, "y": 0, "w": 5, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [{ "refId": "A", "expr": "slo:infra_conteneurs:injoignables" }],
@@ -72,7 +72,7 @@
       "description": "Minute par minute : vert quand les 20 conteneurs répondent tous, rouge dès qu'un seul manque une sonde.",
       "gridPos": { "x": 0, "y": 5, "w": 24, "h": 4 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "legendFormat": "Infrastructure", "expr": "min(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~\"blackbox-http|blackbox-tcp\"}[$__interval]), \"conteneur\", \"$1\", \"instance\", \"(?:https?://)?([^:/]+).*\")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~\"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter\"}[$__interval]), \"conteneur\", \"$1\", \"job\", \"(.*)\"), \"conteneur\", \"$1-exporter\", \"job\", \"(node|nginx)\")))" }],
+      "targets": [{ "refId": "A", "legendFormat": "Infrastructure", "expr": "min(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~\"blackbox-http|blackbox-tcp\"} * (probe_duration_seconds{job=~\"blackbox-http|blackbox-tcp\"} <= bool 1))[$__interval:15s]), \"conteneur\", \"$1\", \"instance\", \"(?:https?://)?([^:/]+).*\")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~\"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter\"}[$__interval]), \"conteneur\", \"$1\", \"job\", \"(.*)\"), \"conteneur\", \"$1-exporter\", \"job\", \"(node|nginx)\")))" }],
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit", "min": 0, "max": 1,
@@ -141,7 +141,7 @@
       "description": "Les conteneurs qui ont manqué au moins une sonde ou une collecte sur la minute. Le détail par catégorie est dans le tableau « SLO par catégorie ».",
       "gridPos": { "x": 12, "y": 18, "w": 12, "h": 9 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "refId": "A", "legendFormat": "{{conteneur}}", "expr": "(max by (conteneur) (label_replace(avg_over_time(probe_success{job=~\"blackbox-http|blackbox-tcp\"}[$__interval]), \"conteneur\", \"$1\", \"instance\", \"(?:https?://)?([^:/]+).*\")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~\"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter\"}[$__interval]), \"conteneur\", \"$1\", \"job\", \"(.*)\"), \"conteneur\", \"$1-exporter\", \"job\", \"(node|nginx)\"))) < 1" }],
+      "targets": [{ "refId": "A", "legendFormat": "{{conteneur}}", "expr": "(max by (conteneur) (label_replace(avg_over_time((probe_success{job=~\"blackbox-http|blackbox-tcp\"} * (probe_duration_seconds{job=~\"blackbox-http|blackbox-tcp\"} <= bool 1))[$__interval:15s]), \"conteneur\", \"$1\", \"instance\", \"(?:https?://)?([^:/]+).*\")) or max by (conteneur) (label_replace(label_replace(avg_over_time(up{job=~\"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter\"}[$__interval]), \"conteneur\", \"$1\", \"job\", \"(.*)\"), \"conteneur\", \"$1-exporter\", \"job\", \"(node|nginx)\"))) < 1" }],
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit", "min": 0, "max": 1,
@@ -157,7 +157,7 @@
       "gridPos": { "x": 0, "y": 27, "w": 24, "h": 5 },
       "options": {
         "mode": "markdown",
-        "content": "**L'infrastructure est un tout** : elle n'est disponible que si les **20 conteneurs répondent tous**. Un seul conteneur injoignable, et elle est en défaut. L'engagement : être disponible **99,9 % du temps sur 30 jours**, soit **43,2 minutes de défaut permises** pour toute l'infrastructure.\n\nChaque minute de défaut consomme une minute de budget. Le **burn rate** est la vitesse de consommation : 1, le budget dure le mois ; 14,4, il serait vide en 2 jours, et l'alerte part. Le détail par catégorie, avec les conteneurs et leurs logs, est dans le tableau *SLO par catégorie* ; le tableau de bord SRE (port 8090) reprend ces chiffres en tête de page. Détails : `docs/slo.md`."
+        "content": "**L'infrastructure est un tout** : elle n'est disponible que si les **20 conteneurs répondent tous, en moins de 1 s**. Un seul conteneur injoignable ou trop lent, et elle est en défaut. L'engagement : être disponible **99,9 % du temps sur 30 jours**, soit **43,2 minutes de défaut permises** pour toute l'infrastructure.\n\nChaque minute de défaut consomme une minute de budget. Le **burn rate** est la vitesse de consommation : 1, le budget dure le mois ; 14,4, il serait vide en 2 jours, et l'alerte part. Le détail par catégorie, avec les conteneurs et leurs logs, est dans le tableau *SLO par catégorie* ; le tableau de bord SRE (port 8090) reprend ces chiffres en tête de page. Détails : `docs/slo.md`."
       }
     }
   ]

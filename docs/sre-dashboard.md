@@ -41,35 +41,36 @@ La pastille en haut résume l'état général, du plus grave au moins grave :
 
 | Pastille | Quand |
 | --- | --- |
-| ✕ Infrastructure en défaut (rouge) | Un conteneur au moins est injoignable, ou une alerte `critical` est active |
+| ✕ Infrastructure en défaut (rouge) | Un conteneur au moins est injoignable ou trop lent (sonde de plus de 1 s), ou une alerte `critical` est active. Le libellé dit combien de chaque : « 1 injoignable et 1 trop lent » |
 | ! Avertissement (jaune) | Budget de l'infrastructure épuisé, burn rate au-dessus de 1 **à la fois** sur 1 h et sur 5 min (même logique que `SLOInfraBudgetBrule`), une catégorie sous son objectif de 30 jours, ou une alerte non critique active |
 | ! Test de panne en cours (orange) | Le mode panne de demo-flask est actif et rien d'autre ne va mal |
 | ! Mesure du SLO en retard (jaune) ou interrompue (orange) | Le dernier calcul du SLO date de plus de 45 s, ou de plus de 2 min : les chiffres ne sont plus à jour. Passe avant tout sauf l'état rouge |
-| ✓ Infrastructure opérationnelle (vert) | Les 20 conteneurs répondent et rien de tout cela |
+| ✓ Infrastructure opérationnelle (vert) | Les 20 conteneurs répondent en moins de 1 s et rien de tout cela |
 
 ### Engagement de service
 
-Le SLO global de l'infrastructure ([détail](slo.md#le-slo-global-de-linfrastructure)) : tant que les 20 conteneurs ne sont pas tous UP, l'infrastructure est en défaut. Objectif : 99,9 % du temps sur 30 jours, soit 43,2 min de défaut permises.
+Le SLO global de l'infrastructure ([détail](slo.md#le-slo-global-de-linfrastructure)) : tant que les 20 conteneurs ne sont pas tous UP, l'infrastructure est en défaut. UP veut dire : répond, et en moins de 1 s ([la latence](slo.md#la-latence--répondre-à-temps)) ; un conteneur qui répond trop lentement coûte du budget comme un conteneur arrêté. Objectif : 99,9 % du temps sur 30 jours, soit 43,2 min de défaut permises.
 
 - **Budget d'erreur restant** : le chiffre principal de la page. C'est le nombre de minutes de défaut encore permises sur 30 jours glissants, sur 43,2, recalculé toutes les 15 s : pendant une panne, il baisse au rythme réel. La carte prend un liseré rouge pendant un défaut. La jauge et la phrase dessous donnent la part restante, puis :
   - pendant un défaut, qu'il coûte une minute par minute et, au rythme de la dernière heure, le temps avant épuisement ;
   - après un défaut terminé, « tous les conteneurs répondent de nouveau » ;
   - sinon, « il tient sur 30 jours » ;
   - si le calcul a moins de 30 jours d'historique, « Mesuré depuis … seulement » : le SLI « 30 jours » porte sur cette durée.
-- **Conteneurs UP** : par exemple 20 / 20. En dessous de 20, la tuile passe au rouge : l'infrastructure est en défaut.
-- **SLI sur 1 h** : la part de la dernière heure où les 20 conteneurs répondaient. Vert à partir de 99,9 %, jaune en dessous (le budget fond plus vite que prévu), rouge quand le burn rate sur 1 h dépasse 14,4. Dessous, les minutes de défaut de l'heure.
+- **Conteneurs UP** : par exemple 20 / 20. En dessous de 20, la tuile passe au rouge : l'infrastructure est en défaut. Dessous, la cause : tant d'injoignables, tant de trop lents.
+- **SLI sur 1 h** : la part de la dernière heure où les 20 conteneurs répondaient en moins de 1 s. Vert à partir de 99,9 %, jaune en dessous (le budget fond plus vite que prévu), rouge quand le burn rate sur 1 h dépasse 14,4. Dessous, les minutes de défaut de l'heure.
 - **SLI sur 30 jours** : la part des minutes où les 20 conteneurs répondaient tous. Vert au-dessus de 99,9 %, rouge en dessous.
 - **Burn rate sur 1 h et sur 5 min** : la vitesse de consommation du budget. 1 = le budget dure exactement 30 jours. Vert jusqu'à 1, jaune au-dessus, rouge au-dessus de 14,4, le seuil de l'alerte.
 - **Graphique « Budget d'erreur restant »** : chaque défaut y laisse une marche vers le bas. Plus la marche est haute, plus le défaut a coûté.
 - **Graphique « Burn rate »** : les fenêtres 5 min et 1 h, avec la ligne de seuil × 14,4. Chaque point est la pire valeur de son intervalle : un pic plus court que le pas du graphique (30 min sur 7 jours) reste visible.
 - **Graphique « SLI sur 1 h »** : sa pire valeur sur chaque intervalle, avec la ligne d'objectif 99,9 %. L'axe se resserre près de 100 % tant que le SLI y reste.
-- **Graphique « Conteneurs en défaut »** : le nombre de conteneurs qui ont manqué au moins une sonde, sur la période. Au-dessus de 0, l'infrastructure est en défaut ; la section suivante dit dans quelle catégorie.
+- **Graphique « Conteneurs en défaut »** : le nombre de conteneurs qui ont manqué au moins une sonde, ou répondu en plus de 1 s, sur la période. Au-dessus de 0, l'infrastructure est en défaut ; la section suivante dit dans quelle catégorie.
+- **Graphique « Latence des sondes »** : la durée de la sonde réussie la plus lente, et la médiane des sondes, avec la ligne du seuil de 1 s. Au-dessus de la ligne, un conteneur est en défaut même s'il répond. Les sondes en échec n'y figurent pas : elles attendent le délai de 5 s et sont déjà comptées injoignables. Chaque point est la pire valeur de son intervalle.
 
 Un bandeau orange apparaît sous les boutons de période quand un test perturbe volontairement l'infrastructure. Il indique le taux et la fin du mode panne de demo-flask (`charge panne api`), ainsi que les toxiques actifs sur Toxiproxy ([tests de charge](tests-de-charge.md)). Ainsi, personne ne confond un test avec un vrai incident.
 
 ### SLO par catégorie
 
-Le détail du SLO global, par catégorie du portail : Applications, Supervision, Collecte, Stockage, Outils IT, Tests ([détail](slo.md#les-slo-par-catégorie)). Comme l'infrastructure, une catégorie est en défaut dès qu'un seul de ses conteneurs ne répond pas ; chacune vise 99,9 % sur 30 jours, soit 43,2 min de budget. Les conteneurs n'ont pas de SLO propre : on voit seulement leur état et leurs logs. Le lien « détail dans Grafana » ouvre le tableau « SLO par catégorie ».
+Le détail du SLO global, par catégorie du portail : Applications, Supervision, Collecte, Stockage, Outils IT, Tests ([détail](slo.md#les-slo-par-catégorie)). Comme l'infrastructure, une catégorie est en défaut dès qu'un seul de ses conteneurs ne répond pas, ou en plus de 1 s ; sous le nom de la catégorie, « 1 trop lent » signale un défaut dû à la latence ; chacune vise 99,9 % sur 30 jours, soit 43,2 min de budget. Les conteneurs n'ont pas de SLO propre : on voit seulement leur état et leurs logs. Le lien « détail dans Grafana » ouvre le tableau « SLO par catégorie ».
 
 Au-dessus du tableau, deux repères : le nombre de catégories en défaut en ce moment, et le nombre sous leur objectif de 30 jours. Les catégories en défaut viennent en tête, puis l'ordre du portail.
 
@@ -87,9 +88,9 @@ Au-dessus du tableau, deux repères : le nombre de catégories en défaut en ce 
 
 | Colonne d'un conteneur | Contenu |
 | --- | --- |
-| Conteneur | État actuel, nom lisible, nom Docker et source de la mesure (sonde HTTP, sonde TCP ou collecte Prometheus) |
-| Dispo. période | Disponibilité du conteneur sur la période |
-| Latence | Durée moyenne de la sonde (rien pour les collecteurs) |
+| Conteneur | État actuel, nom lisible, nom Docker et source de la mesure (sonde HTTP, sonde TCP ou collecte Prometheus). Pour un conteneur en défaut parce que lent : « trop lent », la durée de sa dernière sonde et le seuil |
+| Dispo. période | Disponibilité du conteneur sur la période : part des sondes réussies en moins de 1 s |
+| Latence | Durée moyenne de la sonde sur la période, en rouge au-dessus du seuil de 1 s (rien pour les collecteurs) |
 | CPU, Mémoire | Consommation actuelle (cAdvisor) |
 | Historique | Sa frise, sur le même principe que celle de la catégorie |
 | Logs | Ouvre les logs du conteneur |
@@ -175,6 +176,7 @@ Recettes courantes, toutes dans `app.js` :
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
 - **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).
 - **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo_tr:objectif` dans [`slo-temps-reel.yml`](../apps/prometheus/rules/slo-temps-reel.yml) et `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) (alertes, Grafana).
+- **Seuil de latence** : la page lit `slo_tr:latence_seuil:secondes` (variable `latenceSeuil`, 1 s par défaut) ; il se change dans les règles, à tous les endroits listés dans [Modifier le SLO](slo.md#modifier-le-slo).
 - **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
@@ -213,7 +215,7 @@ Dates relatives à la génération : le jour J est celui du lancement du script.
 | J−33, 11:15 | 5 min | Hôte Docker figé | Toutes les sondes et toutes les collectes en échec (20 conteneurs injoignables), 503 sur 100 % des requêtes, `SLOInfraBudgetBrule` |
 | J−24, 15:50 | 5 h | Régression de latence (v1.7) | `/slow` ×2,2, 0,8 % d'erreurs, corrigé par un redéploiement |
 | J−12, 08:55 | 16 min | Base de sessions saturée | 503 sur un quart des requêtes, sonde demo-flask en échec par intermittence |
-| J−5, 13:30 | 9 min | Site Pilat lent | Sonde du site à 1,6 s, `SiteLent` |
+| J−5, 13:30 | 9 min | Site Pilat lent | Sonde du site à 1,6 s, `SiteLent`. Au-delà du seuil de latence : le site est en défaut, 9 min de budget pour Applications et pour l'infrastructure |
 | J−2, 22:10 | 4 min | Redémarrage de Loki | Sonde Loki en échec |
 
 S'y ajoutent trois déploiements de routine (J−75, J−40 et J−17, à 11:00). À la fin de l'historique, toutes les catégories tiennent leur SLO ; Applications, où vit demo-flask, touché par la plupart des incidents, a le budget le plus entamé. Le SLO global additionne les défauts de toutes les catégories : son budget est plus entamé que celui de chacune.
