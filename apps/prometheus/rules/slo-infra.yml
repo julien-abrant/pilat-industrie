@@ -1,5 +1,6 @@
 # SLO de l'infrastructure SRV-PILAT : global et par catégorie — explications dans docs/slo.md
 # Fichier généré : les expressions se répètent, les modifier partout à l'identique.
+# historique/simuler.py refait ces calculs pour l'historique simulé (table CATEGORIES) : le suivre.
 #
 #   Règle    un ensemble est en défaut dès qu'un seul de ses conteneurs ne répond pas :
 #              - SLO global : les 20 conteneurs ;

@@ -1,0 +1,131 @@
+# SLO de l'infrastructure SRV-PILAT, calcul « temps réel » : mêmes définitions que slo-infra.yml,
+# à jour toutes les 15 s. Lu par la page /temps-reel/ du tableau de bord SRE.
+# Explications : docs/slo.md#le-calcul-temps-réel
+#
+# Pourquoi : slo-infra.yml recalcule le budget et le SLI sur 30 jours toutes les 5 minutes, par
+# sous-requêtes alignées sur la minute : un défaut n'y apparaît qu'après 1 à 6 minutes, et le
+# budget affiché ne suit pas le nombre de conteneurs injoignables (rafraîchi, lui, à 30 s).
+#
+# Ici, chaque évaluation (toutes les 15 s) enregistre la part de défaut de ses 15 secondes.
+# Les fenêtres (5 min, 1 h, 30 jours) sont des sommes de ces enregistrements, sans sous-requête :
+#
+#   slo_tr:*_defaut:minutes   minutes de défaut de l'intervalle : 0,25 si un conteneur ne répond pas
+#   slo_tr:*_mesure:minutes   minutes mesurées de l'intervalle : 0,25
+#   SLI d'une fenêtre         1 − somme des défauts / somme des minutes mesurées
+#   Budget consommé           somme des défauts sur 30 jours
+#
+# 0,25 min = 15 s = l'intervalle du groupe : changer l'un, c'est changer l'autre.
+# Un intervalle sans évaluation (Prometheus arrêté) ne compte ni pour ni contre, comme avant.
+# historique/simuler.py écrit ces séries à la minute (défaut de 0 à 1, mesuré 1) : les sommes
+# restent justes quelle que soit la résolution des échantillons.
+#
+# Une seule différence de définition avec slo-infra.yml : une sonde que Prometheus n'a pas pu
+# relever (up = 0 sur les jobs blackbox-http et blackbox-tcp) compte comme un échec, au lieu de
+# disparaître du calcul. Catégories : même table que slo-infra.yml, à modifier à l'identique.
+#
+# Les règles d'un groupe s'évaluent dans l'ordre, au même instant : chacune lit le résultat
+# des précédentes. Ne pas changer l'ordre.
+
+groups:
+  - name: slo-temps-reel
+    interval: 15s
+    rules:
+      - record: slo_tr:objectif
+        expr: vector(0.999)
+
+      - record: slo_tr:budget_total:minutes
+        expr: (1 - slo_tr:objectif) * 43200
+
+      # --- État de chaque conteneur à l'instant de l'évaluation (1 = répond) --------------------
+      - record: slo_tr:conteneur:up
+        expr: |
+          label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(
+              (max by (conteneur) (label_replace(probe_success{job=~"blackbox-http|blackbox-tcp"} or (up{job=~"blackbox-http|blackbox-tcp"} * 0), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*")) or max by (conteneur) (label_replace(label_replace(up{job=~"node|cadvisor|nginx|otel-collector|alloy|blackbox-exporter"}, "conteneur", "$1", "job", "(.*)"), "conteneur", "$1-exporter", "job", "(node|nginx)"))),
+            "categorie", "Applications", "conteneur", "pilat-web|portail|demo-flask"),
+            "categorie", "Supervision", "conteneur", "prometheus|alertmanager|grafana|mailpit|sre-dashboard|uptime-kuma"),
+            "categorie", "Collecte", "conteneur", "alloy|blackbox-exporter|cadvisor|nginx-exporter|node-exporter|otel-collector"),
+            "categorie", "Stockage", "conteneur", "loki|tempo"),
+            "categorie", "Outils IT", "conteneur", "glpi|glpi-db"),
+            "categorie", "Tests", "conteneur", "toxiproxy"),
+            "categorie", "Autres", "categorie", "")
+
+      # --- Global : en défaut dès qu'un conteneur ne répond pas --------------------------------
+      - record: slo_tr:infra_conteneurs:suivis
+        expr: count(slo_tr:conteneur:up)
+
+      - record: slo_tr:infra_conteneurs:injoignables
+        expr: count(slo_tr:conteneur:up == 0) or (slo_tr:infra_conteneurs:suivis * 0)
+
+      - record: slo_tr:infra_mesure:minutes
+        expr: slo_tr:infra_conteneurs:suivis * 0 + 0.25
+
+      - record: slo_tr:infra_defaut:minutes
+        expr: (1 - min(slo_tr:conteneur:up)) * 0.25
+
+      - record: slo_tr:infra_sli:ratio_5m
+        expr: 1 - sum_over_time(slo_tr:infra_defaut:minutes[5m]) / sum_over_time(slo_tr:infra_mesure:minutes[5m])
+
+      - record: slo_tr:infra_sli:ratio_1h
+        expr: 1 - sum_over_time(slo_tr:infra_defaut:minutes[1h]) / sum_over_time(slo_tr:infra_mesure:minutes[1h])
+
+      - record: slo_tr:infra_budget_consomme:minutes
+        expr: sum_over_time(slo_tr:infra_defaut:minutes[30d])
+
+      # Minutes effectivement mesurées sur 30 jours (43 200 avec un historique complet)
+      - record: slo_tr:infra_mesure_30j:minutes
+        expr: sum_over_time(slo_tr:infra_mesure:minutes[30d])
+
+      - record: slo_tr:infra_sli:ratio_30d
+        expr: 1 - slo_tr:infra_budget_consomme:minutes / slo_tr:infra_mesure_30j:minutes
+
+      - record: slo_tr:infra_budget_restant:minutes
+        expr: slo_tr:budget_total:minutes - slo_tr:infra_budget_consomme:minutes
+
+      - record: slo_tr:infra_budget_restant:ratio
+        expr: slo_tr:infra_budget_restant:minutes / slo_tr:budget_total:minutes
+
+      - record: slo_tr:infra_burn_rate:5m
+        expr: (1 - slo_tr:infra_sli:ratio_5m) / (1 - scalar(slo_tr:objectif))
+
+      - record: slo_tr:infra_burn_rate:1h
+        expr: (1 - slo_tr:infra_sli:ratio_1h) / (1 - scalar(slo_tr:objectif))
+
+      # --- Par catégorie : en défaut dès qu'un de ses conteneurs ne répond pas ------------------
+      - record: slo_tr:categorie_conteneurs:suivis
+        expr: count by (categorie) (slo_tr:conteneur:up)
+
+      - record: slo_tr:categorie_conteneurs:injoignables
+        expr: count by (categorie) (slo_tr:conteneur:up == 0) or (slo_tr:categorie_conteneurs:suivis * 0)
+
+      - record: slo_tr:categorie_mesure:minutes
+        expr: slo_tr:categorie_conteneurs:suivis * 0 + 0.25
+
+      - record: slo_tr:categorie_defaut:minutes
+        expr: (1 - min by (categorie) (slo_tr:conteneur:up)) * 0.25
+
+      - record: slo_tr:categorie_sli:ratio_5m
+        expr: 1 - sum_over_time(slo_tr:categorie_defaut:minutes[5m]) / sum_over_time(slo_tr:categorie_mesure:minutes[5m])
+
+      - record: slo_tr:categorie_sli:ratio_1h
+        expr: 1 - sum_over_time(slo_tr:categorie_defaut:minutes[1h]) / sum_over_time(slo_tr:categorie_mesure:minutes[1h])
+
+      - record: slo_tr:categorie_budget_consomme:minutes
+        expr: sum_over_time(slo_tr:categorie_defaut:minutes[30d])
+
+      - record: slo_tr:categorie_mesure_30j:minutes
+        expr: sum_over_time(slo_tr:categorie_mesure:minutes[30d])
+
+      - record: slo_tr:categorie_sli:ratio_30d
+        expr: 1 - slo_tr:categorie_budget_consomme:minutes / slo_tr:categorie_mesure_30j:minutes
+
+      - record: slo_tr:categorie_budget_restant:minutes
+        expr: scalar(slo_tr:budget_total:minutes) - slo_tr:categorie_budget_consomme:minutes
+
+      - record: slo_tr:categorie_budget_restant:ratio
+        expr: slo_tr:categorie_budget_restant:minutes / scalar(slo_tr:budget_total:minutes)
+
+      - record: slo_tr:categorie_burn_rate:5m
+        expr: (1 - slo_tr:categorie_sli:ratio_5m) / (1 - scalar(slo_tr:objectif))
+
+      - record: slo_tr:categorie_burn_rate:1h
+        expr: (1 - slo_tr:categorie_sli:ratio_1h) / (1 - scalar(slo_tr:objectif))

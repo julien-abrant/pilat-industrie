@@ -11,8 +11,10 @@ Deux étapes, lancées par historique-simule.sh (voir docs/sre-dashboard.md) :
       promtool tsdb create-blocks-from openmetrics.
 
 Séries simulées : celles du tableau de bord SRE (trafic, erreurs et latence de
-demo-flask, sondes Blackbox, CPU, mémoire et disque de la VM, CPU des conteneurs),
-la série ALERTS. Les SLO (rules/slo-infra.yml) se calculent sur les sondes.
+demo-flask, sondes Blackbox HTTP et TCP, up des cibles, CPU, mémoire et disque de la VM,
+CPU des conteneurs), la série ALERTS, et les séries enregistrées des SLO
+(rules/slo-infra.yml), recalculées minute par minute à partir des sondes simulées : sans
+elles, les courbes de budget et de burn rate ne commenceraient qu'à l'import.
 Le scénario d'incidents est la liste INCIDENTS ci-dessous. Bibliothèque standard seule,
 résultat reproductible (graine fixe).
 """
@@ -21,6 +23,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import urllib.parse
 import urllib.request
@@ -34,6 +37,27 @@ PAS = 60                      # une valeur par minute
 OBJECTIF = 0.999
 BUDGET_TOTAL = (1 - OBJECTIF) * 43200
 LE = [0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000]
+
+# --- SLO : doivent suivre rules/slo-infra.yml -----------------------------------------
+# Catégorie de chaque conteneur (table label_replace des règles, category de terraform/app-*.tf)
+CATEGORIES = {
+    "Applications": ["pilat-web", "portail", "demo-flask"],
+    "Supervision": ["prometheus", "alertmanager", "grafana", "mailpit", "sre-dashboard", "uptime-kuma"],
+    "Collecte": ["alloy", "blackbox-exporter", "cadvisor", "nginx-exporter", "node-exporter", "otel-collector"],
+    "Stockage": ["loki", "tempo"],
+    "Outils IT": ["glpi", "glpi-db"],
+    "Tests": ["toxiproxy"],
+}
+# Collecteurs sans sonde : leur disponibilité est le up de leur job (job -> conteneur)
+COLLECTE_JOBS = {"node": "node-exporter", "cadvisor": "cadvisor", "nginx": "nginx-exporter",
+                 "otel-collector": "otel-collector", "alloy": "alloy", "blackbox-exporter": "blackbox-exporter"}
+SONDES_JOBS = 'job=~"blackbox-http|blackbox-tcp"'
+
+
+def conteneur_de(instance):
+    """Nom du conteneur dans une instance (même expression régulière que les règles)."""
+    m = re.match(r"(?:https?://)?([^:/]+)", instance)
+    return m.group(1) if m else instance
 
 # --- Scénario ------------------------------------------------------------------------
 # jour = jours avant la fin, heure = heure de Paris, duree en minutes.
@@ -85,8 +109,10 @@ def capturer(args):
         base.pop(k, None)
     etat["http_labels"] = base
 
-    etat["sondes"] = {r["metric"]["instance"]: float(r["value"][1])
-                      for r in q('avg_over_time(probe_duration_seconds{job="blackbox-http"}[1h])')}
+    sondes = q(f"avg_over_time(probe_duration_seconds{{{SONDES_JOBS}}}[1h])")
+    etat["sondes"] = {r["metric"]["instance"]: float(r["value"][1]) for r in sondes}
+    etat["sondes_job"] = {r["metric"]["instance"]: r["metric"]["job"] for r in sondes}
+    etat["up"] = [{k: v for k, v in r["metric"].items() if k != "__name__"} for r in q("up")]
     etat["cpu"] = [{"labels": {k: v for k, v in r["metric"].items() if k != "__name__"}, "valeur": float(r["value"][1])}
                    for r in q("node_cpu_seconds_total")]
     etat["boot"] = float(q("node_boot_time_seconds")[0]["value"][1])
@@ -110,7 +136,8 @@ def capturer(args):
         })
     with open(args.sortie, "w", encoding="utf-8") as f:
         json.dump(etat, f, ensure_ascii=False, indent=1)
-    print(f"capturé : {len(etat['cpu'])} séries CPU, {len(etat['conteneurs'])} conteneurs, {len(etat['sondes'])} sondes")
+    print(f"capturé : {len(etat['cpu'])} séries CPU, {len(etat['conteneurs'])} conteneurs, "
+          f"{len(etat['sondes'])} sondes, {len(etat['up'])} cibles")
 
 
 # --- Outils de simulation -----------------------------------------------------------------
@@ -174,6 +201,7 @@ def generer(args):
     erreurs = array("d", bytes(8 * n)); latence = array("d", [1.0] * n); lent = array("d", [1.0] * n)
     charge = array("d", [1.0] * n); cpu_force = array("d", bytes(8 * n)); site_lent = array("d", bytes(8 * n))
     disque_cible = array("d", bytes(8 * n)); sondes_ko = [set() for _ in range(n)]
+    tout_ko = bytearray(n)   # hôte figé : même les collecteurs ne répondent plus
     conteneurs_extra = [dict() for _ in range(n)]
     redemarrages = []
     for (i0, i1), inc in fenetres:
@@ -187,6 +215,7 @@ def generer(args):
             s = inc.get("sondes")
             if s:
                 sondes_ko[i].update(etat["sondes"] if s == "toutes" else s)
+                tout_ko[i] |= s == "toutes"
             for nom, coeurs in inc.get("conteneurs", {}).items():
                 conteneurs_extra[i][nom] = coeurs
         if "disque" in inc:   # remplissage progressif puis nettoyage brutal
@@ -351,9 +380,96 @@ def generer(args):
             if not succes[i]:
                 v = 0.0004 + 0.0004 * rng.random()          # connexion refusée : échec immédiat
             d.append(v)
-        lab = {"instance": inst, "job": "blackbox-http"}
+        lab = {"instance": inst, "job": etat.get("sondes_job", {}).get(inst, "blackbox-http")}
         series_sondes.append(("probe_success", lab, succes))
         series_sondes.append(("probe_duration_seconds", lab, d))
+
+    # --- up des cibles : 0 quand leur conteneur ne répond pas -------------------------
+    # Collecteurs et jobs de sondes (l'instance y est l'URL sondée : c'est blackbox-exporter
+    # qui répond) ne tombent que si tout l'hôte est figé.
+    hotes_ko = [{conteneur_de(s) for s in ko} if ko else () for ko in sondes_ko]
+    series_up = []
+    for lab in etat.get("up", []):
+        job, h = lab.get("job", ""), conteneur_de(lab.get("instance", ""))
+        independant = job in COLLECTE_JOBS or job.startswith("blackbox-")
+        series_up.append((lab, [0.0 if tout_ko[i] or (not independant and h in hotes_ko[i]) else 1.0
+                                for i in range(n)]))
+
+    # --- Séries enregistrées des SLO (rules/slo-infra.yml), minute par minute -----------
+    # Disponibilité d'un conteneur : sa sonde (HTTP ou TCP), sinon le up de son job.
+    dispo = {}
+    for nom, lab, vals in series_sondes:
+        if nom == "probe_success":
+            c = conteneur_de(lab["instance"])
+            dispo[c] = vals if c not in dispo else [max(a, b) for a, b in zip(dispo[c], vals)]
+    par_up = {}
+    for lab, vals in series_up:
+        c = COLLECTE_JOBS.get(lab.get("job"))
+        if c:
+            par_up[c] = vals if c not in par_up else [max(a, b) for a, b in zip(par_up[c], vals)]
+    for c, vals in par_up.items():
+        dispo.setdefault(c, vals)
+    categorie_de = {c: cat for cat, cs in CATEGORIES.items() for c in cs}
+
+    def moyenne_glissante(tab, w):
+        s = fenetre(tab, w)
+        return array("d", (s[i] / min(i + 1, w) for i in range(n)))
+
+    def slo_ensemble(prefixe, labels, conteneurs):
+        """Séries d'un ensemble de conteneurs (infra ou catégorie) : en défaut dès qu'un tombe."""
+        cols = [dispo[c] for c in conteneurs]
+        r1m = array("d", map(min, *cols)) if len(cols) > 1 else array("d", cols[0])
+        sli5, sli1h, sli30 = (moyenne_glissante(r1m, w) for w in (5, 60, 43200))
+        conso = fenetre(array("d", (1 - v for v in r1m)), 43200)
+        restant = array("d", (BUDGET_TOTAL - c for c in conso))
+        ko = array("d", (sum(1 for col in cols if col[i] == 0) for i in range(n)))
+        burn = lambda sli: array("d", ((1 - s) / (1 - OBJECTIF) for s in sli))
+        out = [
+            (f"slo:{prefixe}_disponible:ratio_rate1m", r1m),
+            (f"slo:{prefixe}_conteneurs:suivis", array("d", [len(cols)]) * n),
+            (f"slo:{prefixe}_conteneurs:injoignables", ko),
+            (f"slo:{prefixe}_sli:ratio_rate5m", sli5),
+            (f"slo:{prefixe}_sli:ratio_rate1h", sli1h),
+            (f"slo:{prefixe}_burn_rate:5m", burn(sli5)),
+            (f"slo:{prefixe}_burn_rate:1h", burn(sli1h)),
+            (f"slo:{prefixe}_sli:ratio_rate30d", sli30),
+            (f"slo:{prefixe}_budget_consomme:minutes", conso),
+            (f"slo:{prefixe}_budget_restant:minutes", restant),
+            (f"slo:{prefixe}_budget_restant:ratio", array("d", (r / BUDGET_TOTAL for r in restant))),
+        ]
+        # Calcul temps réel (rules/slo-temps-reel.yml) : mêmes valeurs, à la minute. Les sommes
+        # sur 30 jours lisent slo_tr:*_defaut et *_mesure : un échantillon par minute vaut 1 min.
+        mesure30 = array("d", (min(i + 1, 43200) for i in range(n)))
+        out += [
+            (f"slo_tr:{prefixe}_defaut:minutes", array("d", (1 - v for v in r1m))),
+            (f"slo_tr:{prefixe}_mesure:minutes", array("d", [1.0]) * n),
+            (f"slo_tr:{prefixe}_conteneurs:suivis", array("d", [len(cols)]) * n),
+            (f"slo_tr:{prefixe}_conteneurs:injoignables", ko),
+            (f"slo_tr:{prefixe}_sli:ratio_5m", sli5),
+            (f"slo_tr:{prefixe}_sli:ratio_1h", sli1h),
+            (f"slo_tr:{prefixe}_sli:ratio_30d", array("d", (1 - c / m for c, m in zip(conso, mesure30)))),
+            (f"slo_tr:{prefixe}_burn_rate:5m", burn(sli5)),
+            (f"slo_tr:{prefixe}_burn_rate:1h", burn(sli1h)),
+            (f"slo_tr:{prefixe}_budget_consomme:minutes", conso),
+            (f"slo_tr:{prefixe}_mesure_30j:minutes", mesure30),
+            (f"slo_tr:{prefixe}_budget_restant:minutes", restant),
+            (f"slo_tr:{prefixe}_budget_restant:ratio", array("d", (r / BUDGET_TOTAL for r in restant))),
+        ]
+        return [(nom, labels, vals) for nom, vals in out]
+
+    series_slo = [("slo:infra:objectif", {}, array("d", [OBJECTIF]) * n),
+                  ("slo:infra_budget_total:minutes", {}, array("d", [BUDGET_TOTAL]) * n),
+                  ("slo_tr:objectif", {}, array("d", [OBJECTIF]) * n),
+                  ("slo_tr:budget_total:minutes", {}, array("d", [BUDGET_TOTAL]) * n)]
+    for c in sorted(dispo):
+        lab = {"conteneur": c, "categorie": categorie_de.get(c, "Autres")}
+        series_slo.append(("slo:conteneur:up", lab, dispo[c]))
+        series_slo.append(("slo:conteneur_disponible:ratio_rate1m", lab, dispo[c]))
+    series_slo += slo_ensemble("infra", {}, sorted(dispo))
+    for cat in sorted({categorie_de.get(c, "Autres") for c in dispo}):
+        series_slo += slo_ensemble("categorie", {"categorie": cat},
+                                   [c for c in sorted(dispo) if categorie_de.get(c, "Autres") == cat])
+    slo = {(nom, lab.get("categorie")): vals for nom, lab, vals in series_slo}
 
     # --- Alertes (série ALERTS), mêmes conditions et durées « for » que les règles -----------
     alertes = []
@@ -371,7 +487,19 @@ def generer(args):
                 alertes.append((dict(labels, alertname=nom, alertstate=st), pts))
     for inst in etat["sondes"]:
         regle("SondeHTTPEnEchec", lambda i, x=inst: x in sondes_ko[i], 2,
-              {"instance": inst, "job": "blackbox-http", "severity": "critical"})
+              {"instance": inst, "job": etat.get("sondes_job", {}).get(inst, "blackbox-http"), "severity": "critical"})
+    for lab, vals in series_up:
+        regle("CibleInjoignable", lambda i, v=vals: v[i] == 0, 2, dict(lab, severity="critical"))
+    b1h, b5 = slo[("slo:infra_burn_rate:1h", None)], slo[("slo:infra_burn_rate:5m", None)]
+    regle("SLOInfraBudgetBrule", lambda i: b1h[i] > 14.4 and b5[i] > 14.4, 1,
+          {"severity": "critical", "slo": "infra-disponibilite"})
+    r_infra = slo[("slo:infra_budget_restant:minutes", None)]
+    regle("SLOInfraBudgetEpuise", lambda i: r_infra[i] <= 0, 5, {"severity": "warning", "slo": "infra-disponibilite"})
+    budgets_cat = {lab["categorie"]: vals for nom, lab, vals in series_slo
+                   if nom == "slo:categorie_budget_restant:minutes"}
+    for cat, r in budgets_cat.items():
+        regle("SLOCategorieBudgetEpuise", lambda i, r=r: r[i] <= 0, 5,
+              {"categorie": cat, "severity": "warning", "slo": "categorie-disponibilite"})
     regle("SiteLent", lambda i: site_lent[i] > 1, 5, {"instance": "http://pilat-web/", "job": "blackbox-http", "severity": "warning"})
     cpu5 = fenetre(array("d", occupe), 5)
     regle("CPUElevee", lambda i: cpu5[i] / min(i + 1, 5) > 0.85, 10, {"severity": "warning"})
@@ -429,6 +557,14 @@ def generer(args):
                 pre = f"{nom}{{{labels_str(lab)}}} "
                 for i in range(j0, j1 + 1):
                     w(f"{pre}{vals[i]:.6g} {ts[i]}\n")
+            for lab, vals in series_up:
+                pre = f"up{{{labels_str(lab)}}} "
+                for i in range(j0, j1 + 1):
+                    w(f"{pre}{vals[i]:g} {ts[i]}\n")
+            for nom, lab, vals in series_slo:
+                pre = f"{nom}{{{labels_str(lab)}}} " if lab else f"{nom} "
+                for i in range(j0, j1 + 1):
+                    w(f"{pre}{vals[i]:.10g} {ts[i]}\n")
             for lab, pts in alertes:
                 pre = f"ALERTS{{{labels_str(lab)}}} "
                 for i in range(j0, j1 + 1):
@@ -438,8 +574,8 @@ def generer(args):
 
     # Résumé du scénario
     print(f"{len(jours)} fichiers dans {args.sortie} ; {len(processus)} processus demo-flask")
-    budget = BUDGET_TOTAL - sum(1 - s for s in sonde_flask[-43200:])
-    print(f"fin : budget de disponibilité de demo-flask {budget:.1f} min sur {BUDGET_TOTAL:.1f}")
+    print(f"fin : budget global {r_infra[-1]:.1f} min sur {BUDGET_TOTAL:.1f} ({len(dispo)} conteneurs) ; "
+          + ", ".join(f"{cat} {r[-1]:.1f}" for cat, r in sorted(budgets_cat.items())))
     for (i0, i1), inc in fenetres:
         print(f"  {heure[i0]:%d/%m %H:%M}  {inc['duree']:>4} min  {inc['titre']}")
     print("alertes :", sorted({a[0]['alertname'] for a in alertes if a[0]['alertstate'] == 'firing'}))

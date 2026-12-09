@@ -118,7 +118,7 @@ web_path    = "/login"        # chemin ouvert, "/" par défaut
 | Fichier | Rôle |
 | --- | --- |
 | `apps/prometheus/prometheus.yml` | Intervalle de collecte, cibles (`scrape_configs`), sondes blackbox, lien vers Alertmanager |
-| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-infra.yml` pour le [SLO global de l'infrastructure](../docs/slo.md) et son détail par catégorie du portail |
+| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-infra.yml` pour le [SLO global de l'infrastructure](../docs/slo.md) et son détail par catégorie du portail, `slo-temps-reel.yml` pour le même SLO recalculé toutes les 15 s (page temps réel du tableau de bord SRE) |
 | `apps/prometheus/historique/` | Génération de 90 jours d'historique simulé (`historique-simule.sh --oui`, qui efface d'abord toutes les métriques) : voir le [guide du tableau de bord SRE](../docs/sre-dashboard.md#historique-simulé) |
 | `terraform/app-prometheus.tf` | Rétention (`--storage.tsdb.retention.time=100d` : fenêtre du SLO et historique simulé) et autres options de lancement |
 

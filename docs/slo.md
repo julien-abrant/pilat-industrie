@@ -10,6 +10,7 @@ Ce guide présente l'engagement de disponibilité (SLO) de SRV-PILAT : le SLO gl
 - [Vocabulaire](#vocabulaire)
 - [Le SLO global de l'infrastructure](#le-slo-global-de-linfrastructure)
 - [Les SLO par catégorie](#les-slo-par-catégorie)
+- [Le calcul temps réel](#le-calcul-temps-réel)
 - [Les requêtes PromQL](#les-requêtes-promql)
 - [Les alertes](#les-alertes)
 - [Les tableaux de bord](#les-tableaux-de-bord)
@@ -75,7 +76,7 @@ sum_over_time((1 - DISPO_1M)[30d:1m])
 | `slo:infra_burn_rate:5m`, `…1h` | Burn rate |
 | `slo:infra_budget_total:minutes`, `…_consomme:…`, `…_restant:…` | Budget : 43,2 min, minutes consommées, minutes restantes (et `slo:infra_budget_restant:ratio`) |
 
-Les fenêtres sont calculées sur les sondes brutes, par sous-requête minute par minute, et non sur les règles d'enregistrement : l'historique existant, y compris l'[historique simulé](sre-dashboard.md#historique-simulé), compte dès le premier calcul. Les calculs sur 30 jours (global et catégories) prennent environ 0,4 s ; ils sont faits toutes les 5 minutes.
+Les fenêtres sont calculées sur les sondes brutes, par sous-requête minute par minute, et non sur les règles d'enregistrement : l'historique existant, y compris l'[historique simulé](sre-dashboard.md#historique-simulé), compte dès le premier calcul. Les séries enregistrées elles-mêmes (courbes de budget et de burn rate) ne remontent qu'à la mise en place des règles : c'est pourquoi l'historique simulé les écrit aussi, avec les mêmes formules. Les calculs sur 30 jours (global et catégories) prennent environ 0,4 s ; ils sont faits toutes les 5 minutes.
 
 **Une approximation** : si deux conteneurs tombent chacun 30 secondes, à des moments différents de la même minute, la minute compte 30 secondes de défaut, pas une minute. À l'échelle de la minute, c'est négligeable.
 
@@ -105,8 +106,46 @@ Pourquoi une sonde, et pas les compteurs de l'application : un serveur ne peut c
 
 - Une sonde voit le conteneur depuis le réseau, pas la qualité de ses réponses : un conteneur qui répond 200 avec des données fausses reste « disponible ».
 - Pour les six collecteurs, le SLI dépend aussi de Prometheus : quand Prometheus est arrêté, rien n'est mesuré, et ces minutes ne comptent ni pour ni contre.
-- L'[historique simulé](sre-dashboard.md#historique-simulé) ne contient que les sondes HTTP : glpi-db et les six collecteurs n'ont d'historique que depuis la mise en place du SLO.
 - Un redéploiement qui recrée un conteneur compte comme du défaut, le temps qu'il redémarre.
+
+## Le calcul temps réel
+
+Les règles de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) recalculent le budget et le SLI sur 30 jours toutes les 5 minutes, par minutes entières : un défaut n'y apparaît qu'après 1 à 6 minutes, alors que le nombre de conteneurs injoignables, lui, se met à jour toutes les 30 s. Le budget et le burn rate affichés ne suivent donc pas l'incident en cours.
+
+[slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) calcule **le même SLO** (mêmes conteneurs, mêmes catégories, même objectif, même budget) **toutes les 15 s**, au rythme des sondes. C'est lui qu'affiche la [page temps réel](sre-dashboard.md#page-temps-réel) du tableau de bord SRE.
+
+**Le principe** : à chaque évaluation, une règle enregistre la part de défaut de ses 15 secondes : 0,25 min si un conteneur ne répond pas, 0 sinon. Une autre enregistre les minutes mesurées (0,25). Les fenêtres sont des sommes de ces enregistrements, sans sous-requête :
+
+```promql
+# SLI sur une fenêtre (5m, 1h, 30d)
+1 - sum_over_time(slo_tr:infra_defaut:minutes[1h]) / sum_over_time(slo_tr:infra_mesure:minutes[1h])
+
+# Budget consommé, en minutes de défaut sur 30 jours
+sum_over_time(slo_tr:infra_defaut:minutes[30d])
+```
+
+| | slo-infra.yml | slo-temps-reel.yml |
+| --- | --- | --- |
+| Budget, SLI 30 j | Toutes les 5 min, à la minute près | Toutes les 15 s, à 15 s près |
+| SLI et burn rate 5 min et 1 h | Toutes les 30 s, à la minute près | Toutes les 15 s, à 15 s près |
+| Coût par évaluation | ≈ 0,5 s (sous-requêtes sur 30 jours) | ≈ 3 ms |
+| Sonde que Prometheus n'a pas pu relever | Ignorée | Comptée en échec |
+| Alertes | `SLOInfraBudgetBrule`, `SLOInfraBudgetEpuise`, `SLOCategorieBudgetEpuise` | Aucune |
+| Historique | Calculé sur les sondes brutes : tout l'historique compte dès le premier calcul | Commence à la mise en place des règles, sauf historique simulé |
+
+| Série (`slo_tr:`) | Contenu |
+| --- | --- |
+| `conteneur:up` | État de chaque conteneur à l'instant de l'évaluation, avec sa catégorie |
+| `infra_defaut:minutes`, `infra_mesure:minutes` | Minutes de défaut et minutes mesurées de l'intervalle (0,25 en direct, 1 dans l'historique simulé) |
+| `infra_sli:ratio_5m`, `…_1h`, `…_30d` | SLI sur 5 min, 1 h et 30 jours |
+| `infra_burn_rate:5m`, `…1h` | Burn rate |
+| `budget_total:minutes`, `infra_budget_consomme:minutes`, `infra_budget_restant:minutes`, `…:ratio` | Budget |
+| `infra_mesure_30j:minutes` | Minutes mesurées sur 30 jours : 43 200 avec un historique complet |
+| `categorie_*` | Les mêmes séries, par catégorie (label `categorie`) |
+
+**L'historique** : les sommes sur 30 jours lisent ces enregistrements, qui n'existent que depuis la mise en place des règles. Juste après, le budget temps réel est donc plein et le SLI « 30 jours » ne porte que sur quelques minutes ; la page le signale (« Mesuré depuis … seulement »). L'[historique simulé](sre-dashboard.md#historique-simulé) écrit ces séries à la minute : après une régénération, les deux calculs donnent le même budget. Sinon, le calcul temps réel rejoint l'autre au bout de 30 jours.
+
+**Une précision de plus** : l'état de chaque conteneur est relevé toutes les 15 s, au lieu d'une moyenne par minute ; l'approximation décrite plus haut (deux pannes de 30 s dans la même minute) ne se pose plus à cette échelle.
 
 ## Les requêtes PromQL
 
@@ -168,7 +207,7 @@ Les alertes des SLO (global et par catégorie) sont dans [slo-infra.yml](../apps
 
 ## Les tableaux de bord
 
-- **Tableau de bord SRE** : en tête de page, la section [Engagement de service](sre-dashboard.md#engagement-de-service) donne le SLO global ; la section [SLO par catégorie](sre-dashboard.md#slo-par-catégorie) en donne le détail : une ligne par catégorie, qui s'ouvre sur ses conteneurs et leurs logs.
+- **Tableau de bord SRE** : en tête de page, la section [Engagement de service](sre-dashboard.md#engagement-de-service) donne le SLO global ; la section [SLO par catégorie](sre-dashboard.md#slo-par-catégorie) en donne le détail : une ligne par catégorie, qui s'ouvre sur ses conteneurs et leurs logs. Sa [page temps réel](sre-dashboard.md#page-temps-réel) affiche le même SLO recalculé toutes les 15 s, avec le SLI sur 1 h.
 - **Grafana**, dossier **SRE Pilat**, tableau **SLO de l'infrastructure** : <http://srv-pilat.mshome.net:3000/d/sre-slo-infra>
 
 | Panneau Grafana | Ce qu'il montre |
@@ -216,7 +255,7 @@ Ce qu'on observe pendant une panne totale :
 | 1 à 2 min | Le burn rate sur 5 min de l'infrastructure et de la catégorie dépasse 100 (environ 1 000 en panne totale) |
 | 2 min | `SondeHTTPEnEchec` passe en *firing* (ou `CibleInjoignable` pour un collecteur), et le mail part vers Mailpit |
 | 2 à 3 min | `SLOInfraBudgetBrule` passe en *firing* : le burn rate dépasse 14,4 sur 5 min et sur 1 h |
-| Pendant la panne | Le budget de l'infrastructure et celui de la catégorie perdent environ une minute par minute de panne (ils se recalculent toutes les 5 min) |
+| Pendant la panne | Le budget de l'infrastructure et celui de la catégorie perdent environ une minute par minute de panne : en continu sur la [page temps réel](sre-dashboard.md#page-temps-réel) (toutes les 15 s), par paliers de 5 min ailleurs |
 
 Le budget consommé ne revient pas : il ne se « rembourse » qu'en sortant de la fenêtre de 30 jours. Ce coût réel d'un incident est tout l'intérêt du budget.
 
@@ -230,9 +269,9 @@ Toxiproxy ne sert pas à ce test : ses pannes sont réseau, côté client, et le
 
 | Changement | Où |
 | --- | --- |
-| Objectif (ex. 99,5 %) | `slo:infra:objectif` dans [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) (il vaut aussi pour les catégories), `SLO_TARGET` dans [app.js](../apps/sre-dashboard/static/app.js), et les seuils des tableaux Grafana |
-| Ajouter un conteneur | Son URL dans le job `blackbox-http` (ou `blackbox-tcp`) de [prometheus.yml](../apps/prometheus/prometheus.yml) : il entre tout seul dans le SLO global. Sa catégorie (le `category` de son `terraform/app-*.tf`) va dans la table `label_replace` de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml), sinon il tombe dans « Autres ». Son nom lisible va dans la table `NOMS` d'`app.js` |
-| Ajouter une catégorie | Une ligne `label_replace` dans chaque expression de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml), et son rang dans `CATEGORIES` d'`app.js` |
+| Objectif (ex. 99,5 %) | `slo:infra:objectif` dans [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) (il vaut aussi pour les catégories) et `slo_tr:objectif` dans [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml), `SLO_TARGET` dans [app.js](../apps/sre-dashboard/static/app.js) et [temps-reel/app.js](../apps/sre-dashboard/static/temps-reel/app.js), et les seuils des tableaux Grafana |
+| Ajouter un conteneur | Son URL dans le job `blackbox-http` (ou `blackbox-tcp`) de [prometheus.yml](../apps/prometheus/prometheus.yml) : il entre tout seul dans le SLO global. Sa catégorie (le `category` de son `terraform/app-*.tf`) va dans la table `label_replace` de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml), sinon il tombe dans « Autres » ; même table dans [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml). Son nom lisible va dans la table `NOMS` des deux `app.js` |
+| Ajouter une catégorie | Une ligne `label_replace` dans chaque expression de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) et dans `slo_tr:conteneur:up` de [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml), et son rang dans `CATEGORIES` des deux `app.js` |
 | Seuils d'alerte | Règle `SLOInfraBudgetBrule` (14,4 sur 1 h et 5 min). Le *SRE Workbook* ajoute souvent une alerte plus lente : burn rate > 6 sur 6 h et 30 min |
 | Fenêtre de 30 jours | Règles `ratio_rate30d` et budget (`[30d]`, 43 200 = minutes en 30 jours), rétention `--storage.tsdb.retention.time` dans [app-prometheus.tf](../terraform/app-prometheus.tf) |
 
@@ -243,6 +282,7 @@ Puis redéployez ([méthode](architecture.md#modifier-une-application)). Prometh
 | Fichier | Rôle |
 | --- | --- |
 | [apps/prometheus/rules/slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) | SLO global et par catégorie : objectif, table des catégories, SLI, burn rate, budget, alertes `SLOInfraBudgetBrule`, `SLOInfraBudgetEpuise` et `SLOCategorieBudgetEpuise` |
+| [apps/prometheus/rules/slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) | Le même SLO calculé toutes les 15 s (séries `slo_tr:*`), pour la page temps réel du tableau de bord SRE |
 | [apps/prometheus/prometheus.yml](../apps/prometheus/prometheus.yml) | Cibles des sondes (jobs `blackbox-http` et `blackbox-tcp`) |
 | [apps/grafana/dashboards/sre-pilat/slo-infra.json](../apps/grafana/dashboards/sre-pilat/slo-infra.json) | Tableau de bord « SLO de l'infrastructure » |
 | [apps/grafana/dashboards/sre-pilat/slo-categories.json](../apps/grafana/dashboards/sre-pilat/slo-categories.json) | Tableau de bord « SLO par catégorie » |

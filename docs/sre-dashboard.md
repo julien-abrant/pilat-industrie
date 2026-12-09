@@ -4,12 +4,13 @@
 
 Le tableau de bord SRE est l'interface maison de SRV-PILAT. Sur une seule page, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
 
-Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**.
+Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**. Une seconde page, <http://srv-pilat.mshome.net:8090/temps-reel/>, affiche le même contenu avec un SLO recalculé toutes les 15 s et le SLI sur 1 h : voir [Page temps réel](#page-temps-réel).
 
 ## Sommaire
 
 - [Ce qu'affiche la page](#ce-quaffiche-la-page)
 - [Lire chaque section](#lire-chaque-section)
+- [Page temps réel](#page-temps-réel)
 - [Fonctionnement](#fonctionnement)
 - [Déploiement et supervision](#déploiement-et-supervision)
 - [Modifier le tableau de bord](#modifier-le-tableau-de-bord)
@@ -103,6 +104,31 @@ Sur un écran étroit, les colonnes Dispo. période et Latence disparaissent d'a
 - **Alertes actives** : celles qu'Alertmanager tient en ce moment, les critiques en premier, avec leur résumé et leur durée.
 - **Alertes déclenchées dans le temps** : le nombre d'alertes à l'état `firing` (série `ALERTS` de Prometheus). C'est l'historique des incidents sur la période.
 
+## Page temps réel
+
+Adresse : <http://srv-pilat.mshome.net:8090/temps-reel/>, ou le lien **Tableau classique** / **Temps réel** de l'en-tête. C'est la même page que ci-dessus, section par section, avec des chiffres plus fiables pendant un incident.
+
+| | Page classique | Page temps réel |
+| --- | --- | --- |
+| Règles lues | [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) | [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) ([le calcul](slo.md#le-calcul-temps-réel)) |
+| Budget, SLI 30 j | Toutes les 5 min, à la minute près : une panne n'y apparaît qu'après 1 à 6 min | Toutes les 15 s : le budget baisse pendant la panne, au rythme réel |
+| Burn rate, SLI | Toutes les 30 s, à la minute près | Toutes les 15 s |
+| Actualisation de la page | 30 s | 15 s |
+| SLI sur 1 h | — | Tuile (avec les minutes de défaut de l'heure), graphique, colonne des catégories |
+| Cohérence des chiffres | Une requête par chiffre | Les chiffres d'une section viennent d'une seule requête, donc de la même évaluation des règles |
+| Horloge de référence | Celle du poste | Celle de Prometheus (un poste mal réglé ne décale plus les graphiques) |
+| Graphiques burn rate et SLI | Valeur à chaque pas | Pire valeur de chaque pas : un pic plus court que le pas (30 min sur 7 jours) reste visible |
+
+Ce qu'elle ajoute :
+
+- **Fraîcheur**, à droite des boutons de période : l'âge du dernier calcul du SLO et des dernières sondes, mesuré par Prometheus (« SLO calculé il y a 4 s · sondes de moins de 15 s »). Jaune au-delà de 45 s (deux calculs manqués), rouge au-delà de 2 min ou sans calcul du tout. Tant que les chiffres sont en retard, la pastille d'état n'affiche pas « opérationnelle » mais « Mesure du SLO en retard » ou « interrompue ».
+- **SLI sur 1 h** : la part de la dernière heure où les 20 conteneurs répondaient. Vert à partir de 99,9 %, jaune en dessous (le budget fond plus vite que prévu), rouge quand le burn rate sur 1 h dépasse 14,4. Dessous, les minutes de défaut de l'heure. Le graphique « SLI sur 1 h » trace sa pire valeur sur la période, avec la ligne d'objectif ; son axe se resserre près de 100 % tant que le SLI y reste.
+- Dans **SLO par catégorie**, la colonne **SLI 1 h**, en rouge sous 99,9 %.
+
+Les alertes ne changent pas : elles restent sur [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml).
+
+**Juste après la mise en place des règles**, le budget temps réel est plein : il ne compte que les défauts survenus depuis. La carte du budget le signale (« Mesuré depuis … seulement »). Pour qu'il reprenne tout l'historique, régénérez l'[historique simulé](#historique-simulé), qui écrit aussi ces séries ; sinon, il rejoint la page classique au bout de 30 jours.
+
 ## Fonctionnement
 
 ```
@@ -115,7 +141,7 @@ Navigateur ──► sre-dashboard:8090 ──┬──► prometheus:9090    /a
 
 Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait deux choses :
 
-1. Il sert la page : `static/index.html`, `style.css` et `app.js`, en JavaScript pur, sans framework ni bibliothèque de graphiques. Les graphiques sont dessinés en SVG.
+1. Il sert les pages : `static/index.html`, `style.css` et `app.js`, et la page temps réel dans `static/temps-reel/`, en JavaScript pur, sans framework ni bibliothèque de graphiques. Les graphiques sont dessinés en SVG.
 2. Il relaie vers les autres outils les seules requêtes dont la page a besoin. Le navigateur ne parle qu'au tableau de bord, ce qui évite d'ouvrir les autres API au navigateur (CORS). Le relais n'accepte que des **GET** : la page ne peut ni créer de silence, ni modifier un proxy, ni lancer une panne.
 
 | Chemin public | Cible |
@@ -151,6 +177,7 @@ Il est lui-même supervisé :
 | [`apps/sre-dashboard/static/index.html`](../apps/sre-dashboard/static/index.html) | Structure de la page : sections, tuiles, emplacements des graphiques, fenêtre des logs |
 | [`apps/sre-dashboard/static/style.css`](../apps/sre-dashboard/static/style.css) | Charte Pilat (variables CSS : papier, cuivre, couleurs des séries et des états), mise en page |
 | [`apps/sre-dashboard/static/app.js`](../apps/sre-dashboard/static/app.js) | Requêtes PromQL, calculs, graphiques, catégories, logs, actualisation |
+| [`apps/sre-dashboard/static/temps-reel/`](../apps/sre-dashboard/static/temps-reel/) | Page temps réel : `index.html`, `app.js` (copie adaptée de celui de la page classique : une correction de l'un vaut souvent pour l'autre) et `temps-reel.css` (ajouts à `style.css`, partagé) |
 
 Recettes courantes, toutes dans `app.js` :
 
@@ -158,7 +185,7 @@ Recettes courantes, toutes dans `app.js` :
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart-card" id="chart-x"></article>` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
 - **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).
-- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml).
+- **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml), et celui de la page temps réel `slo_tr:objectif` dans [`slo-temps-reel.yml`](../apps/prometheus/rules/slo-temps-reel.yml).
 - **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
@@ -172,12 +199,15 @@ Ce qui est simulé : les séries utilisées par ce tableau de bord et par les ta
 | Série | Contenu |
 | --- | --- |
 | `http_server_duration_milliseconds_*` | Trafic, codes HTTP et latence de demo-flask, par route et par processus (un identifiant par déploiement), consultables dans Prometheus |
-| `probe_success`, `probe_duration_seconds` | Sondes Blackbox |
+| `probe_success`, `probe_duration_seconds` | Sondes Blackbox HTTP et TCP (glpi-db) |
+| `up` | Collecte de chaque cible : à 0 quand son conteneur ne répond pas |
+| `slo_tr:*` | Séries du [calcul temps réel](slo.md#le-calcul-temps-réel), à la minute : défaut et minutes mesurées (une minute par échantillon), budget, burn rate, SLI. Sans elles, le budget de la page temps réel ne compterait que les défauts survenus après l'import |
+| `slo:*` | Séries enregistrées des SLO (global, catégories, conteneurs) : budget, burn rate, SLI. Recalculées minute par minute à partir des sondes simulées, avec les mêmes formules que [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml) : sans elles, les courbes de budget et de burn rate commenceraient à l'import |
 | `node_cpu_seconds_total`, `node_memory_*`, `node_filesystem_*` | CPU, mémoire et disque de la VM |
 | `container_cpu_usage_seconds_total` | CPU des conteneurs |
 | `ALERTS` | Alertes déclenchées, avec les mêmes conditions et durées `for` que les règles |
 
-Les autres tableaux de Grafana (nginx, traces, k6) n'ont que des données réelles. Dans la section SLO par catégorie, glpi-db (sonde TCP) et les six collecteurs (`up`) n'ont pas d'historique simulé : leurs frises sont vides avant la mise en place du SLO, et le SLI de leur catégorie (Outils IT, Collecte) ne compte que les autres conteneurs sur cette période. Dans Grafana, les courbes du tableau « SLO par catégorie » (frises, budget, burn rate) lisent des séries enregistrées : elles ne commencent qu'à leur mise en place. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
+Les autres tableaux de Grafana (nginx, traces, k6) n'ont que des données réelles. Les logs (Loki), les traces (Tempo) et l'historique d'Uptime Kuma ne sont pas concernés.
 
 ### Le scénario
 
@@ -191,7 +221,7 @@ Dates relatives à la génération : le jour J est celui du lancement du script.
 | J−65 à J−63 | 2 jours | Fuite mémoire de demo-flask | Mémoire qui grimpe, `MemoireFaible`, 8 % d'erreurs avant redémarrage |
 | J−54, 16:30 | 30 min | Test de charge k6 | Trafic ×6, latence ×4, CPU à 70 % |
 | J−47, 01:15 | 9 h | Logs en boucle | Disque rempli jusqu'à 87 %, `DisquePresquePlein`, puis nettoyage |
-| J−33, 11:15 | 5 min | Hôte Docker figé | Toutes les sondes en échec, 503 sur 100 % des requêtes |
+| J−33, 11:15 | 5 min | Hôte Docker figé | Toutes les sondes et toutes les collectes en échec (20 conteneurs injoignables), 503 sur 100 % des requêtes, `SLOInfraBudgetBrule` |
 | J−24, 15:50 | 5 h | Régression de latence (v1.7) | `/slow` ×2,2, 0,8 % d'erreurs, corrigé par un redéploiement |
 | J−12, 08:55 | 16 min | Base de sessions saturée | 503 sur un quart des requêtes, sonde demo-flask en échec par intermittence |
 | J−5, 13:30 | 9 min | Site Pilat lent | Sonde du site à 1,6 s, `SiteLent` |
@@ -211,7 +241,7 @@ sudo bash /opt/pilat/apps/prometheus/historique/historique-simule.sh --oui --jou
 Il dure environ 2 minutes, en cinq étapes :
 
 1. **Capture des séries réelles** : il relève leurs labels exacts et la valeur actuelle des compteurs, pour que l'historique se raccorde au direct.
-2. **Génération** : un fichier OpenMetrics par jour, environ 100 Mo chacun, dans `/var/tmp/pilat-historique`.
+2. **Génération** : un fichier OpenMetrics par jour, environ 120 Mo chacun, dans `/var/tmp/pilat-historique`.
 3. **Conversion en blocs Prometheus** : `promtool tsdb create-blocks-from openmetrics`, lancé dans l'image de Prometheus.
 4. **Import** : il arrête Prometheus, vide le volume `prometheus-data`, y dépose les blocs, puis redémarre Prometheus.
 5. **Redémarrage de demo-flask** : ses compteurs repartent de zéro, comme après un déploiement.
@@ -227,6 +257,8 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | Un conteneur est rangé dans « Autres » | Il manque dans la table des catégories des règles | Ajoutez-le dans les `label_replace` de [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) ([méthode](slo.md#modifier-le-slo)) |
 | Un conteneur n'apparaît dans aucune catégorie | Pas de sonde ni de job de collecte pour lui, ou label `conteneur` mal extrait | Requête `slo:conteneur:up` dans Prometheus ; ajoutez sa sonde dans [`prometheus.yml`](../apps/prometheus/prometheus.yml) |
 | Budget ou SLI 30 j à « — » | Règles `slo-infra-30j` pas encore évaluées (toutes les 5 min) | Requêtes `slo:infra_budget_restant:minutes` et `slo:categorie_budget_restant:minutes` dans Prometheus |
+| Page temps réel : budget plein alors que la page classique en a consommé | Règles temps réel récentes : elles ne comptent que les défauts survenus depuis leur mise en place | Normal : la carte du budget indique « Mesuré depuis … ». Régénérez l'[historique simulé](#historique-simulé), ou attendez 30 jours |
+| Page temps réel : fraîcheur en rouge, « Mesure du SLO interrompue » | Règles `slo-temps-reel.yml` non chargées ou Prometheus arrêté | Requête `slo_tr:infra_mesure:minutes` dans Prometheus ; page Status > Rule health |
 | SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#les-slo-par-catégorie) |
 | La fenêtre des logs est vide | Rien de journalisé sur la période, ou Loki injoignable | Élargissez la période ; `curl -s "localhost:8090/api/logs?conteneur=demo-flask&limite=3"` dans la VM |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |
