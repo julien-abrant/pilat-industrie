@@ -1,6 +1,6 @@
 """Tableau de bord SRE de SRV-PILAT : SLO global et par catégorie, conteneurs, logs, VM, alertes.
 
-Sert l'interface (static/ : page classique, et page temps réel sous /temps-reel/) et relaie en lecture seule les API dont elle a besoin,
+Sert l'interface (static/) et relaie en lecture seule les API dont elle a besoin,
 pour que le navigateur n'ait qu'une seule origine à joindre :
 
   /api/prom/query        -> Prometheus  /api/v1/query        (requête instantanée)
@@ -132,21 +132,18 @@ class Handler(BaseHTTPRequestHandler):
             target, keep_query = ROUTES[path]
             return self.proxy(target, parts.query if keep_query else "")
 
-        # Fichiers statiques (index.html par défaut, y compris pour la page /temps-reel/),
-        # sans sortir du dossier static/
-        racine = STATIC.resolve()
-        file = (STATIC / path.lstrip("/")).resolve()
-        if file != racine and racine not in file.parents:
-            return self.send_json(404, {"error": "introuvable"})
-        if file.is_dir():
-            if not path.endswith("/"):  # /temps-reel -> /temps-reel/ : liens relatifs justes
-                self.send_response(301)
-                self.send_header("Location", path + "/")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            file = file / "index.html"
-        if not file.is_file():
+        # Ancienne adresse de la page temps réel, devenue la page d'accueil
+        if path == "/temps-reel" or path.startswith("/temps-reel/"):
+            self.send_response(301)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        # Fichiers statiques (index.html par défaut), sans sortir du dossier static/
+        name = "index.html" if path in ("", "/") else path.lstrip("/")
+        file = (STATIC / name).resolve()
+        if STATIC.resolve() not in file.parents or not file.is_file():
             return self.send_json(404, {"error": "introuvable"})
         ctype = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):

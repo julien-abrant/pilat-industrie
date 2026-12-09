@@ -118,7 +118,7 @@ web_path    = "/login"        # chemin ouvert, "/" par défaut
 | Fichier | Rôle |
 | --- | --- |
 | `apps/prometheus/prometheus.yml` | Intervalle de collecte, cibles (`scrape_configs`), sondes blackbox, lien vers Alertmanager |
-| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-infra.yml` pour le [SLO global de l'infrastructure](../docs/slo.md) et son détail par catégorie du portail, `slo-temps-reel.yml` pour le même SLO recalculé toutes les 15 s (page temps réel du tableau de bord SRE) |
+| `apps/prometheus/rules/*.yml` | Règles d'alerte et d'enregistrement (tout fichier `.yml` de ce dossier est chargé) : `alerts.yml` pour l'infrastructure, `slo-infra.yml` pour le [SLO global de l'infrastructure](../docs/slo.md) et son détail par catégorie du portail, `slo-temps-reel.yml` pour le même SLO recalculé toutes les 15 s (lu par le tableau de bord SRE) |
 | `apps/prometheus/historique/` | Génération de 90 jours d'historique simulé (`historique-simule.sh --oui`, qui efface d'abord toutes les métriques) : voir le [guide du tableau de bord SRE](../docs/sre-dashboard.md#historique-simulé) |
 | `terraform/app-prometheus.tf` | Rétention (`--storage.tsdb.retention.time=100d` : fenêtre du SLO et historique simulé) et autres options de lancement |
 
@@ -245,7 +245,7 @@ Le tableau de bord SRE maison : SLO global de l'infrastructure, SLO par catégor
 | --- | --- |
 | `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, les logs Loki d'un conteneur, l'état du mode panne de demo-flask et Toxiproxy |
 | `static/index.html`, `static/style.css` | Structure de la page, charte graphique du site et du portail |
-| `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 30 s |
+| `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 15 s |
 
 - **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.
 - **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).

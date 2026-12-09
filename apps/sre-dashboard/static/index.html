@@ -19,7 +19,6 @@
       </div>
       <div class="topbar-right">
         <nav class="links" aria-label="Autres outils">
-          <a href="temps-reel/">Temps réel</a>
           <a href="http://srv-pilat.mshome.net:8000/" data-host-link="8000:/">Portail</a>
           <a href="http://srv-pilat.mshome.net:3000/" data-host-link="3000:/">Grafana</a>
           <a href="http://srv-pilat.mshome.net:80/" data-host-link="80:/">Site</a>
@@ -37,7 +36,8 @@
       <button type="button" role="radio" data-range="24h">24 h</button>
       <button type="button" role="radio" data-range="7d">7 jours</button>
     </div>
-    <span class="muted">Actualisation toutes les 30 s · les graphiques suivent la période choisie</span>
+    <span class="muted">Actualisation toutes les 15 s · les graphiques suivent la période choisie</span>
+    <span id="fraicheur" class="fraicheur" role="status">Fraîcheur des données…</span>
   </nav>
 
   <div id="chaos-banner" class="banner" hidden role="alert"></div>
@@ -47,7 +47,7 @@
     <section class="section" aria-labelledby="slo-title">
       <div class="section-head">
         <h2 id="slo-title">Engagement de service — infrastructure SRV-PILAT</h2>
-        <p class="muted">SLO : les 20 conteneurs répondent tous, 99,9 % du temps sur 30 jours glissants · un seul conteneur injoignable met l'infrastructure en défaut · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-infra" data-host-link="3000:/d/sre-slo-infra">détail dans Grafana</a></p>
+        <p class="muted">SLO : les 20 conteneurs répondent tous, 99,9 % du temps sur 30 jours glissants · un seul conteneur injoignable met l'infrastructure en défaut · chiffres recalculés toutes les 15 s · <a href="http://srv-pilat.mshome.net:3000/d/sre-slo-infra" data-host-link="3000:/d/sre-slo-infra">détail dans Grafana</a></p>
       </div>
       <div class="slo-grid">
         <article class="card hero-card" id="budget-card">
@@ -62,13 +62,15 @@
           <p class="hero-note" id="budget-note">—</p>
         </article>
         <article class="card tile" id="tile-up"><h3>Conteneurs UP</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-sli1h"><h3>SLI sur 1 h</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
         <article class="card tile" id="tile-sli"><h3>SLI sur 30 jours</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
         <article class="card tile" id="tile-burn1h"><h3>Burn rate sur 1 h</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
         <article class="card tile" id="tile-burn5m"><h3>Burn rate sur 5 min</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
       </div>
-      <div class="grid-3 spaced">
+      <div class="grid-2 charts-slo">
         <article class="card chart-card" id="chart-budget"></article>
         <article class="card chart-card" id="chart-burn"></article>
+        <article class="card chart-card" id="chart-sli"></article>
         <article class="card chart-card" id="chart-down"></article>
       </div>
     </section>
@@ -115,7 +117,7 @@
   </div>
 
   <footer class="wrap footer">
-    Données : Prometheus, Alertmanager, Loki, demo-flask, Toxiproxy · lecture seule ·
+    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager, Loki, demo-flask, Toxiproxy · lecture seule ·
     documentation : <code>docs/sre-dashboard.md</code>
   </footer>
 

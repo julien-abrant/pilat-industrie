@@ -307,3 +307,32 @@ main { padding-bottom: 32px; }
 @media (forced-colors: active) {
   .cell, .meter-fill, .bar, .status-icon, .dot { forced-color-adjust: none; }
 }
+/* Ajouts de la version temps réel (tuile SLI 1 h, quatre graphiques SLO, colonne SLI 1 h,
+   fraîcheur) : ils redéfinissent certaines règles plus haut, à garder en fin de fichier. */
+
+/* Fraîcheur des données, à droite des boutons de période */
+.fraicheur { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
+.fraicheur.retard { color: var(--warning-text); font-weight: 600; }
+.fraicheur.perdu { color: var(--critical); font-weight: 600; }
+
+/* Budget + 5 tuiles (Conteneurs UP, SLI 1 h, SLI 30 j, burn 1 h, burn 5 min) */
+.slo-grid { grid-template-columns: 1.6fr repeat(5, minmax(0, 1fr)); }
+.slo-grid .tile-value { font-size: 1.55rem; white-space: nowrap; }
+@media (max-width: 1300px) {
+  .slo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .slo-grid { grid-template-columns: 1fr; }
+}
+
+/* SLO par catégorie : colonne SLI 1 h en plus
+   col-1 Dispo. période · col-2 SLI 1 h · col-3 SLI 30 j · col-4 Budget · col-5 Burn 1 h */
+.cat-row { grid-template-columns: minmax(190px, 1.4fr) 92px 78px 82px 120px 70px minmax(150px, 1.6fr); }
+@media (max-width: 1200px) {
+  .cat-row { grid-template-columns: minmax(160px, 1.4fr) 78px 82px 110px 64px minmax(110px, 1.4fr); }
+}
+@media (max-width: 800px) {
+  .cat-row { grid-template-columns: minmax(130px, 1fr) 100px minmax(90px, 1fr); }
+  .cat-row .col-2, .cat-row .col-3, .cat-row .col-5 { display: none; }
+  .cat-row .col-4 { display: block; }
+}

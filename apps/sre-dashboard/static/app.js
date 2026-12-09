@@ -1,5 +1,12 @@
 /* Tableau de bord SRE de SRV-PILAT.
  *
+ * Le SLO vient des règles apps/prometheus/rules/slo-temps-reel.yml (séries slo_tr:*),
+ * recalculées toutes les 15 s, et non de slo-infra.yml (budget et SLI 30 j toutes les
+ * 5 min, gardé pour les alertes et Grafana). Points de fiabilité :
+ *   - la fraîcheur des données, affichée et prise en compte dans l'état général ;
+ *   - les chiffres d'une section viennent d'une seule requête (même évaluation des règles),
+ *     et l'heure de référence est celle de Prometheus, pas celle du poste.
+ *
  * Interroge le serveur (server.py), qui relaie en lecture seule Prometheus,
  * Alertmanager, demo-flask et Toxiproxy. Graphiques en SVG, sans bibliothèque.
  * Les noms et valeurs venus des API sont insérés avec textContent, jamais innerHTML.
@@ -13,9 +20,17 @@ const RANGES = {
   '24h': { seconds: 86400, step: 300, window: '10m' },
   '7d': { seconds: 604800, step: 1800, window: '1h' },
 };
-const REFRESH_MS = 30000;
-const SLO_TARGET = 0.999; // doit suivre slo:infra:objectif (apps/prometheus/rules/slo-infra.yml)
+const REFRESH_MS = 15000; // = intervalle du groupe slo-temps-reel
+const SLO_TARGET = 0.999; // doit suivre slo_tr:objectif (apps/prometheus/rules/slo-temps-reel.yml)
 const BURN_ALERT = 14.4;
+// Âge de la dernière évaluation des règles au-delà duquel les chiffres sont signalés en retard
+// (deux évaluations manquées), puis perdus (plus de mesure du tout)
+const RETARD_S = 45;
+const PERDU_S = 120;
+
+// Heure de Prometheus : écart avec l'horloge du poste, mesuré à chaque actualisation
+let ecartHorloge = 0;
+const maintenant = () => Date.now() / 1000 + ecartHorloge;
 
 let rangeKey = RANGES[localStorage.getItem('sre-range')] ? localStorage.getItem('sre-range') : '1h';
 const drawn = new Map(); // id de carte -> fonction de dessin (redessin au redimensionnement / changement de thème)
@@ -93,7 +108,7 @@ async function prom(query) {
 
 async function promRange(query, step) {
   const r = RANGES[rangeKey];
-  const end = Math.floor(Date.now() / 1000);
+  const end = Math.floor(maintenant());
   const s = step || r.step;
   const data = await getJSON('/api/prom/query_range?' + new URLSearchParams({
     query, start: end - r.seconds, end, step: s,
@@ -105,6 +120,20 @@ async function promRange(query, step) {
 }
 
 const scalar = (result) => (result.length && result[0].value[1] !== 'NaN' ? Number(result[0].value[1]) : null);
+
+// Toutes les séries d'une famille en une requête : un instantané cohérent (même évaluation).
+// Renvoie { nom: valeur } ou, avec cle, { nom: { valeur de cle: valeur } }.
+async function instantane(regex, cle) {
+  const res = await prom(`{__name__=~"${regex}"}`);
+  const out = {};
+  for (const s of res) {
+    const v = s.value[1] === 'NaN' ? null : Number(s.value[1]);
+    const nom = s.metric.__name__;
+    if (cle) (out[nom] ||= {})[s.metric[cle]] = v;
+    else out[nom] = v;
+  }
+  return out;
+}
 
 // --- Infobulle ---------------------------------------------------------------------
 const tooltip = $('#tooltip');
@@ -196,7 +225,7 @@ function lineChart(card, cfg) {
     const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': cfg.title }, box);
 
     const r = RANGES[rangeKey];
-    const t1 = Math.floor(Date.now() / 1000);
+    const t1 = Math.floor(maintenant());
     const t0 = t1 - r.seconds;
     let maxV = cfg.yMax || 0;
     for (const s of series) for (const [, v] of s.points) if (v !== null && v > maxV) maxV = v;
@@ -204,16 +233,17 @@ function lineChart(card, cfg) {
     let minV = 0;
     for (const s of series) for (const [, v] of s.points) if (v !== null && v < minV) minV = v;
     const top = cfg.fixedMax || niceMax(maxV);
-    const bottom = minV < 0 ? -niceMax(-minV) : 0;
+    // yMin : bas d'axe imposé (SLI en %, lisible seulement près de 100)
+    const bottom = cfg.yMin !== undefined ? cfg.yMin : minV < 0 ? -niceMax(-minV) : 0;
     const x = (t) => m.l + ((t - t0) / (t1 - t0)) * (W - m.l - m.r);
     const y = (v) => m.t + (1 - (v - bottom) / (top - bottom)) * (H - m.t - m.b);
 
     // Grille et axe Y
-    const ticks = 4;
+    const ticks = cfg.ticks || 4;
     for (let i = 0; i <= ticks; i++) {
       const v = bottom + ((top - bottom) * i) / ticks;
       svgEl('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: v === 0 ? 'baseline' : 'gridline' }, svg);
-      svgEl('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = axisNum(v);
+      svgEl('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = (cfg.axisFmt || axisNum)(v);
     }
     // Axe X : sur plusieurs jours, un repère par minuit (un sur deux si la place manque) ;
     // sinon 5 repères horaires
@@ -416,17 +446,20 @@ function burnLevel(b) {
 }
 
 // --- SLO global de l'infrastructure : en défaut dès qu'un conteneur ne répond pas ---------
-// Règles : apps/prometheus/rules/slo-infra.yml
+// Règles : apps/prometheus/rules/slo-temps-reel.yml, toutes les 15 s. Une seule requête : tous
+// les chiffres de la section viennent de la même évaluation des règles.
 async function loadInfraSlo() {
-  const [restant, total, sli30, burn1h, burn5m, suivis, injoignables] = await Promise.all([
-    prom('slo:infra_budget_restant:minutes'),
-    prom('slo:infra_budget_total:minutes'),
-    prom('slo:infra_sli:ratio_rate30d'),
-    prom('slo:infra_burn_rate:1h'),
-    prom('slo:infra_burn_rate:5m'),
-    prom('slo:infra_conteneurs:suivis'),
-    prom('slo:infra_conteneurs:injoignables'),
-  ]).then((rs) => rs.map(scalar));
+  const v = await instantane('slo_tr:(infra_.+|budget_total:minutes)');
+  const val = (nom) => (v[nom] === undefined ? null : v[nom]);
+  const restant = val('slo_tr:infra_budget_restant:minutes');
+  const total = val('slo_tr:budget_total:minutes');
+  const sli30 = val('slo_tr:infra_sli:ratio_30d');
+  const sli1h = val('slo_tr:infra_sli:ratio_1h');
+  const burn1h = val('slo_tr:infra_burn_rate:1h');
+  const burn5m = val('slo_tr:infra_burn_rate:5m');
+  const suivis = val('slo_tr:infra_conteneurs:suivis');
+  const injoignables = val('slo_tr:infra_conteneurs:injoignables');
+  const mesure30 = val('slo_tr:infra_mesure_30j:minutes');
 
   // Chiffre principal : budget restant de toute l'infrastructure
   const budgetTotal = total || 43.2;
@@ -439,7 +472,7 @@ async function loadInfraSlo() {
   const note = $('#budget-note');
   note.replaceChildren();
   if (restant === null) {
-    note.textContent = 'Pas encore de données de SLO (calcul toutes les 5 minutes).';
+    note.textContent = 'Pas de données de SLO temps réel : les règles slo-temps-reel.yml sont-elles chargées dans Prometheus ?';
   } else if (restant <= 0) {
     badge(note, 'critical', 'Budget épuisé : le SLO de l\'infrastructure n\'est plus tenu sur 30 jours. Priorité à la fiabilité.');
   } else if (enDefaut) {
@@ -459,10 +492,20 @@ async function loadInfraSlo() {
     htmlEl('strong', null, 'il tient sur 30 jours', note);
     note.append('.');
   }
+  // Historique de moins de 30 jours (règles récentes) : le dire, le SLI 30 j porte sur moins
+  if (restant !== null && mesure30 !== null && mesure30 < 43200 - 60) {
+    note.append(` Mesuré depuis ${duration(mesure30)} seulement : le SLI « 30 jours » porte sur cette durée.`);
+  }
 
   setTile('tile-up', suivis === null ? '—' : `${num(suivis - (injoignables || 0), 0)} / ${num(suivis, 0)}`,
     suivis === null ? 'nodata' : enDefaut ? 'critical' : 'good',
     suivis === null ? 'Pas de données' : enDefaut ? `${num(injoignables, 0)} injoignable(s) : infra en défaut` : 'Tous répondent');
+  // SLI 1 h : sous 99,9 %, l'heure a brûlé le budget plus vite que prévu ; minutes de défaut de l'heure
+  const defaut1h = sli1h === null ? null : Math.max(0, (1 - sli1h) * 60);
+  setTile('tile-sli1h', sli1h === null ? '—' : `${num(sli1h * 100, 3)} %`,
+    sli1h === null ? 'nodata' : burn1h !== null && burn1h >= BURN_ALERT ? 'critical' : sli1h >= SLO_TARGET ? 'good' : 'warning',
+    sli1h === null ? 'Pas de données' : defaut1h < 0.01 ? 'Aucun défaut dans l\'heure'
+      : `${num(defaut1h, defaut1h < 10 ? 2 : 1)} min de défaut dans l'heure`);
   setTile('tile-sli', sli30 === null ? '—' : `${num(sli30 * 100, 3)} %`,
     sli30 === null ? 'nodata' : sli30 >= SLO_TARGET ? 'good' : 'critical',
     sli30 === null ? 'Pas de données' : sli30 >= SLO_TARGET ? 'Objectif 99,9 % tenu' : 'Sous l\'objectif de 99,9 %');
@@ -471,11 +514,27 @@ async function loadInfraSlo() {
   const [l5, t5] = burnLevel(burn5m);
   setTile('tile-burn5m', burn5m === null ? '—' : `× ${num(burn5m, burn5m < 10 ? 2 : 0)}`, l5, t5);
 
-  const [budgetSeries, burnSeries, downSeries] = await Promise.all([
-    promRange('slo:infra_budget_restant:minutes'),
-    Promise.all([promRange('slo:infra_burn_rate:5m'), promRange('slo:infra_burn_rate:1h')]),
+  // Courbes : pire valeur de chaque pas (max du burn rate, min du SLI), pour qu'un pic plus
+  // court que le pas du graphique (30 min sur 7 jours) reste visible
+  const pas = `${RANGES[rangeKey].step}s`;
+  const [budgetSeries, burnSeries, sliSeries, downSeries] = await Promise.all([
+    promRange('slo_tr:infra_budget_restant:minutes'),
+    Promise.all([promRange(`max_over_time(slo_tr:infra_burn_rate:5m[${pas}])`), promRange(`max_over_time(slo_tr:infra_burn_rate:1h[${pas}])`)]),
+    promRange(`min_over_time(slo_tr:infra_sli:ratio_1h[${pas}]) * 100`),
     promRange(`count((${dispoExpr(`${Math.max(60, RANGES[rangeKey].step)}s`)}) < 1) or vector(0)`),
   ]);
+  const sliPoints = sliSeries[0] ? sliSeries[0].points : [];
+  const sliMin = Math.min(100, ...sliPoints.filter((p) => p[1] !== null).map((p) => p[1]));
+  const sliBas = sliMin >= 99.5 ? 99.5 : sliMin >= 99 ? 99 : sliMin >= 95 ? 95 : sliMin >= 90 ? 90 : 0;
+  lineChart($('#chart-sli'), {
+    title: 'SLI sur 1 h',
+    sub: 'Part de la dernière heure où les 20 conteneurs répondaient · sous 99,9 %, le budget fond plus vite que prévu',
+    series: [{ name: 'SLI 1 h', color: '--series-1', points: sliPoints }],
+    fmt: (x) => `${num(x, 3)} %`,
+    fixedMax: 100, yMin: sliBas, ticks: sliBas > 0 ? 5 : 4,
+    axisFmt: (x) => num(x, sliBas >= 99 ? 1 : 0),
+    threshold: { value: SLO_TARGET * 100, label: 'objectif 99,9 %' },
+  });
   lineChart($('#chart-budget'), {
     title: 'Budget d\'erreur restant',
     sub: 'Minutes de défaut encore permises sur 30 jours · chaque incident y laisse une marche',
@@ -505,7 +564,7 @@ async function loadInfraSlo() {
 }
 
 // --- SLO par catégorie : mêmes catégories que le portail, conteneurs et logs ----------------
-// Règles : apps/prometheus/rules/slo-infra.yml. Une catégorie est en défaut dès qu'un seul de
+// Règles : apps/prometheus/rules/slo-temps-reel.yml. Une catégorie est en défaut dès qu'un seul de
 // ses conteneurs ne répond pas. Les conteneurs n'ont pas de SLO propre : seulement leur état.
 // Disponibilité d'un conteneur : sonde HTTP ou TCP, sinon collecte Prometheus (up).
 // fenetre = null : valeur instantanée.
@@ -557,13 +616,12 @@ async function loadCategories() {
   const r = RANGES[rangeKey];
   const pas = Math.max(60, r.step);
   const parCle = (res, cle) => Object.fromEntries(res.map((s) => [s.metric[cle], Number(s.value[1])]));
-  const [etat, periode, histo, sli30, restant, burn, latence, cpu, mem] = await Promise.all([
-    prom('slo:conteneur:up'),
+  // État des conteneurs et chiffres des catégories : règles slo-temps-reel.yml, toutes les 15 s
+  const [etat, cats_tr, periode, histo, latence, cpu, mem] = await Promise.all([
+    prom('slo_tr:conteneur:up'),
+    instantane('slo_tr:categorie_.+', 'categorie'),
     prom(dispoExpr(`${r.seconds}s`)),
     promRange(dispoExpr(`${pas}s`), pas),
-    prom('slo:categorie_sli:ratio_rate30d'),
-    prom('slo:categorie_budget_restant:minutes'),
-    prom('slo:categorie_burn_rate:1h'),
     prom(`max by (conteneur) (label_replace(avg_over_time(probe_duration_seconds{job=~"blackbox-http|blackbox-tcp"}[${r.window}]), "conteneur", "$1", "instance", "(?:https?://)?([^:/]+).*"))`),
     prom(`sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[${r.seconds}s])) * 100`),
     prom('sum by (name) (container_memory_working_set_bytes{name!=""})'),
@@ -572,8 +630,11 @@ async function loadCategories() {
   const catDe = Object.fromEntries(etat.map((s) => [s.metric.conteneur, s.metric.categorie || 'Autres']));
   const perMap = parCle(periode, 'conteneur');
   const histMap = Object.fromEntries(histo.map((s) => [s.metric.conteneur, s.points]));
-  const sliMap = parCle(sli30, 'categorie'); const resMap = parCle(restant, 'categorie');
-  const burnMap = parCle(burn, 'categorie'); const latMap = parCle(latence, 'conteneur');
+  const sliMap = cats_tr['slo_tr:categorie_sli:ratio_30d'] || {};
+  const sli1hMap = cats_tr['slo_tr:categorie_sli:ratio_1h'] || {};
+  const resMap = cats_tr['slo_tr:categorie_budget_restant:minutes'] || {};
+  const burnMap = cats_tr['slo_tr:categorie_burn_rate:1h'] || {};
+  const latMap = parCle(latence, 'conteneur');
   const cpuMap = parCle(cpu, 'name'); const memMap = parCle(mem, 'name');
   const budgetTotal = (1 - SLO_TARGET) * 43200;
 
@@ -582,11 +643,11 @@ async function loadCategories() {
   for (const c of Object.keys(upMap)) (parCat[catDe[c]] ||= []).push(c);
   const cats = CATEGORIES.filter((k) => parCat[k]).concat(Object.keys(parCat).filter((k) => !CATEGORIES.includes(k)));
   const enDefaut = cats.filter((k) => parCat[k].some((c) => upMap[c] !== 1));
-  const sousObjectif = cats.filter((k) => resMap[k] !== undefined && resMap[k] <= 0);
+  const sousObjectif = cats.filter((k) => resMap[k] != null && resMap[k] <= 0);
   // En défaut d'abord, puis l'ordre du portail
   cats.sort((a, b) => (enDefaut.includes(b) - enDefaut.includes(a)) || (CATEGORIES.indexOf(a) - CATEGORIES.indexOf(b)));
 
-  const t1 = Math.floor(Date.now() / 1000);
+  const t1 = Math.floor(maintenant());
   const t0 = t1 - r.seconds;
   // Disponibilité d'une catégorie à chaque pas : celle de son conteneur le moins disponible
   const histoCat = (liste) => {
@@ -612,8 +673,8 @@ async function loadCategories() {
   htmlEl('span', 'muted', `${Object.keys(upMap).length - nbDown} / ${Object.keys(upMap).length} conteneurs UP · cliquez sur une catégorie pour voir ses conteneurs`, resume);
 
   const head = htmlEl('div', 'cat-row head', null, card);
-  ['Catégorie', 'Dispo. période', 'SLI 30 j', 'Budget', 'Burn 1 h', 'Historique de la période']
-    .forEach((t, i) => htmlEl('span', i > 0 && i < 5 ? `num col-${i}` : null, t, head));
+  ['Catégorie', 'Dispo. période', 'SLI 1 h', 'SLI 30 j', 'Budget', 'Burn 1 h', 'Historique de la période']
+    .forEach((t, i) => htmlEl('span', i > 0 && i < 6 ? `num col-${i}` : null, t, head));
 
   for (const k of cats) {
     const liste = parCat[k].sort((a, b) => ((upMap[a] === 1) - (upMap[b] === 1)) || (NOMS[a] || a).localeCompare(NOMS[b] || b));
@@ -633,22 +694,25 @@ async function loadCategories() {
     const hc = histoCat(liste);
     const dispoPer = hc.length ? hc.reduce((s, [, v]) => s + v, 0) / hc.length : null;
     htmlEl('span', 'num col-1', pct(dispoPer, 2), sum);
-    const sli = htmlEl('span', 'num col-2', pct(sliMap[k], 3), sum);
-    if (sliMap[k] !== undefined && sliMap[k] < SLO_TARGET) sli.classList.add('below');
+    const s1h = sli1hMap[k];
+    const sli1 = htmlEl('span', 'num col-2', pct(s1h, 2), sum);
+    if (s1h != null && s1h < SLO_TARGET) sli1.classList.add('below');
+    const sli = htmlEl('span', 'num col-3', pct(sliMap[k], 3), sum);
+    if (sliMap[k] != null && sliMap[k] < SLO_TARGET) sli.classList.add('below');
 
-    const b = htmlEl('div', 'num col-3 budget-cell', null, sum);
+    const b = htmlEl('div', 'num col-4 budget-cell', null, sum);
     const res = resMap[k];
-    htmlEl('span', null, res === undefined ? '—' : `${num(res, 1)} min`, b);
+    htmlEl('span', null, res == null ? '—' : `${num(res, 1)} min`, b);
     const meter = htmlEl('div', 'meter small', null, b);
     const fill = htmlEl('div', 'meter-fill', null, meter);
-    const ratio = res === undefined ? 0 : Math.max(0, Math.min(1, res / budgetTotal));
+    const ratio = res == null ? 0 : Math.max(0, Math.min(1, res / budgetTotal));
     fill.style.width = `${ratio * 100}%`;
-    if (res !== undefined && res <= 0) fill.classList.add('critical');
+    if (res != null && res <= 0) fill.classList.add('critical');
     else if (ratio < 0.25) fill.classList.add('warning');
 
     const bu = burnMap[k];
-    const burnCell = htmlEl('span', 'num col-4', bu === undefined ? '—' : `× ${num(bu, bu < 10 ? 1 : 0)}`, sum);
-    if (bu >= BURN_ALERT) burnCell.classList.add('below');
+    const burnCell = htmlEl('span', 'num col-5', bu == null ? '—' : `× ${num(bu, bu < 10 ? 1 : 0)}`, sum);
+    if (bu != null && bu >= BURN_ALERT) burnCell.classList.add('below');
     frise(sum, hc, `Historique de disponibilité de la catégorie ${k}`, t0, r.seconds);
 
     // Conteneurs de la catégorie (sans SLO propre)
@@ -828,7 +892,31 @@ async function loadChaos() {
   return parts.length > 0;
 }
 
-function setGlobalStatus({ alerts, categories, infra, chaos }) {
+// --- Fraîcheur : âge de la dernière évaluation des règles SLO et des sondes ----------------
+// Mesurés par Prometheus (time() - timestamp()), indépendants de l'horloge du poste. Donne
+// aussi l'heure de Prometheus, référence des requêtes et des graphiques.
+async function loadFraicheur() {
+  const [horloge, regles, sondes] = await Promise.all([
+    prom('vector(time())'),
+    prom('time() - timestamp(slo_tr:infra_mesure:minutes)'),
+    prom('max(time() - timestamp(probe_success{job=~"blackbox-http|blackbox-tcp"}))'),
+  ]);
+  if (horloge.length) ecartHorloge = Number(horloge[0].value[1]) - Date.now() / 1000;
+  const age = scalar(regles);
+  const ageSondes = scalar(sondes);
+  const etat = age === null || age > PERDU_S ? 'perdu' : age > RETARD_S ? 'retard' : 'ok';
+  const el = $('#fraicheur');
+  el.className = `fraicheur ${etat === 'ok' ? '' : etat}`;
+  el.replaceChildren();
+  const texte = etat === 'perdu'
+    ? (age === null ? 'SLO temps réel : aucune mesure depuis plus de 5 min' : `SLO temps réel : dernière mesure il y a ${duration(age / 60)}`)
+    : `SLO calculé il y a ${num(age, 0)} s${ageSondes === null ? '' : ` · sondes de moins de ${num(Math.ceil(ageSondes), 0)} s`}`;
+  badge(el, etat === 'ok' ? 'good' : etat === 'retard' ? 'warning' : 'critical', texte);
+  el.title = 'Âge de la dernière évaluation des règles slo-temps-reel.yml (toutes les 15 s) et de la plus ancienne des dernières sondes Blackbox, mesuré par Prometheus';
+  return { etat, age };
+}
+
+function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur }) {
   let level = 'good';
   let label = 'Infrastructure opérationnelle : les 20 conteneurs répondent';
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
@@ -851,6 +939,12 @@ function setGlobalStatus({ alerts, categories, infra, chaos }) {
     label = `${alerts.length} alerte(s) à surveiller`;
   }
   if (chaos && level === 'good') { level = 'serious'; label = 'Test de panne en cours'; }
+  // Chiffres périmés : ne pas afficher « opérationnel » sur la foi d'anciennes mesures
+  if (fraicheur.etat !== 'ok' && level !== 'critical') {
+    level = fraicheur.etat === 'perdu' ? 'serious' : 'warning';
+    label = fraicheur.etat === 'perdu' ? 'Mesure du SLO interrompue : chiffres non fiables'
+      : `Mesure du SLO en retard (${num(fraicheur.age, 0)} s)`;
+  }
   const pill = $('#global-status');
   pill.className = `status-pill ${level}`;
   const icon = pill.querySelector('.status-icon');
@@ -867,6 +961,13 @@ async function refresh() {
   refreshing = true;
   document.body.classList.add('loading'); // les graphiques gardent leur rendu, en transparence
   const safe = (p, card, title) => p.catch((e) => { if (card) showError(card, title, e); return null; });
+  // D'abord l'heure de Prometheus et la fraîcheur : toutes les requêtes suivantes s'y réfèrent
+  const fraicheur = await loadFraicheur().catch((e) => {
+    console.warn('Fraîcheur', e);
+    $('#fraicheur').className = 'fraicheur perdu';
+    $('#fraicheur').textContent = 'Prometheus injoignable';
+    return { etat: 'perdu', age: null };
+  });
   const [alerts, categories, infra, chaos] = await Promise.all([
     safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
     safe(loadCategories(), $('#categories'), 'SLO par catégorie'),
@@ -879,6 +980,7 @@ async function refresh() {
     categories: categories || { down: 0, sousObjectif: 0 },
     infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0 },
     chaos: !!chaos,
+    fraicheur,
   });
   $('#last-refresh').textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}`;
   document.body.classList.remove('loading');
