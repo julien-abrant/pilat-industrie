@@ -1,13 +1,13 @@
-# Tableau de bord SRE : SLO global et par catégorie, conteneurs et leurs logs, VM, alertes — apps/sre-dashboard
+# Tableau de bord SRE : SLO global et par catégorie, conteneurs et leurs logs, VM, alertes, tickets GLPI — apps/sre-dashboard
 # Interface maison : un petit serveur Python sert la page et relaie en lecture seule
-# Prometheus, Alertmanager, Loki (logs), demo-flask (/chaos) et Toxiproxy (/proxies).
+# Prometheus, Alertmanager, Loki (logs), demo-flask (/chaos), Toxiproxy (/proxies) et GLPI (tickets).
 
 module "sre_dashboard" {
   source      = "./modules/service"
   name        = "sre-dashboard"
   app         = "sre-dashboard"
   category    = "Supervision"
-  description = "Tableau de bord SRE : SLO global et par catégorie, logs, alertes"
+  description = "Tableau de bord SRE : SLO global et par catégorie, logs, alertes, tickets GLPI"
   web_port    = 8090
 
   image        = local.images.sre_dashboard
@@ -16,6 +16,14 @@ module "sre_dashboard" {
   command      = ["python", "/app/server.py"]
 
   config_mount = { source = "${var.apps_root}/sre-dashboard", target = "/app" }
+
+  # Onglet Tickets GLPI : le serveur ouvre la session de l'API GLPI avec le compte administrateur
+  # (API activée par apps/glpi/set-admin.sh) ; « mes tickets » sont donc ceux de ce compte
+  env = {
+    GLPI_URL      = "http://glpi"
+    GLPI_USER     = var.admin_username
+    GLPI_PASSWORD = var.admin_password
+  }
 
   healthcheck = {
     test = ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]

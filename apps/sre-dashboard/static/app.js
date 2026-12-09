@@ -7,11 +7,12 @@
  *   - les chiffres d'une section viennent d'une seule requête (même évaluation des règles),
  *     et l'heure de référence est celle de Prometheus, pas celle du poste.
  *
- * Deux onglets : Vue d'ensemble (actualisée toutes les 15 s) et Alertes (Alertmanager et
- * règles Prometheus interrogés toutes les 2 s, voir pollAlertes).
+ * Trois onglets : Vue d'ensemble (actualisée toutes les 15 s), Alertes (Alertmanager et
+ * règles Prometheus interrogés toutes les 2 s, voir pollAlertes) et Tickets GLPI (toutes
+ * les 30 s, voir pollTickets).
  *
  * Interroge le serveur (server.py), qui relaie en lecture seule Prometheus,
- * Alertmanager, demo-flask et Toxiproxy. Graphiques en SVG, sans bibliothèque.
+ * Alertmanager, Loki, demo-flask, Toxiproxy et GLPI. Graphiques en SVG, sans bibliothèque.
  * Les noms et valeurs venus des API sont insérés avec textContent, jamais innerHTML.
  */
 'use strict';
@@ -1149,8 +1150,181 @@ async function loadAlertesHistorique() {
   if (episodes.length > 40) htmlEl('p', 'muted', `… et ${episodes.length - 40} plus ancien(s)`, card);
 }
 
+// --- Onglet Tickets GLPI ------------------------------------------------------------------
+// Le serveur ouvre la session GLPI et cherche les tickets (/api/glpi/tickets) ; la page ne
+// choisit que la portée (mes tickets ou tous) et le statut (ouverts ou tous). Toutes les 30 s.
+const TICKETS_MS = 30000;
+const TK_STATUTS = {
+  1: ['nouveau', 'Nouveau'], 2: ['encours', 'En cours (attribué)'], 3: ['encours', 'En cours (planifié)'],
+  4: ['attente', 'En attente'], 5: ['resolu', 'Résolu'], 6: ['clos', 'Clos'],
+};
+const TK_PRIORITES = { 1: 'Très basse', 2: 'Basse', 3: 'Moyenne', 4: 'Haute', 5: 'Très haute', 6: 'Majeure' };
+const TK_TYPES = { 1: 'Incident', 2: 'Demande' };
+const tk = {
+  portee: ['moi', 'tous'].includes(localStorage.getItem('sre-tk-portee')) ? localStorage.getItem('sre-tk-portee') : 'moi',
+  statut: ['ouverts', 'tous'].includes(localStorage.getItem('sre-tk-statut')) ? localStorage.getItem('sre-tk-statut') : 'ouverts',
+  data: null, erreur: null, recuA: null, enCours: false, demande: 0,
+};
+const tkOuvert = (t) => t.statut !== null && t.statut < 5;
+// Dates GLPI « AAAA-MM-JJ HH:MM:SS », à l'heure de GLPI
+const tkDate = (s) => (s ? new Date(s.replace(' ', 'T')) : null);
+const tkRetard = (t) => tkOuvert(t) && t.echeance && tkDate(t.echeance) < new Date();
+
+function tkQuand(s) {
+  const d = tkDate(s);
+  if (!d || Number.isNaN(d.getTime())) return '—';
+  const jour = d.toDateString() === new Date().toDateString();
+  return jour ? `auj. ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+    : d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+
+function tkLienBase() {
+  return (tk.data && tk.data.lien) || `${location.protocol}//${location.hostname}:8080`;
+}
+
+async function pollTickets() {
+  if (document.hidden || tk.enCours) return;
+  tk.enCours = true;
+  const demande = ++tk.demande; // un changement de filtre pendant la requête l'emporte
+  try {
+    const r = await fetch('/api/glpi/tickets?' + new URLSearchParams({ portee: tk.portee, statut: tk.statut }),
+      { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    const data = await r.json().catch(() => ({}));
+    if (demande !== tk.demande) return;
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    tk.data = data; tk.erreur = null; tk.recuA = Date.now();
+  } catch (e) {
+    if (demande === tk.demande) tk.erreur = e.name === 'TimeoutError' ? 'GLPI ne répond pas en 15 s' : e.message;
+  } finally {
+    tk.enCours = false;
+  }
+  try { renderTickets(); } catch (e) { console.warn('Tickets', e); }
+}
+
+function tkFiltre(tickets) {
+  const q = $('#tk-recherche').value.trim().toLowerCase();
+  if (!q) return tickets;
+  return tickets.filter((t) => [String(t.id), t.titre, t.categorie, ...t.demandeurs, ...t.techniciens, ...t.groupes]
+    .some((v) => v && v.toLowerCase().includes(q)));
+}
+
+function renderTickets() {
+  const etat = $('#tk-etat');
+  const card = $('#tk-liste');
+  const compteur = $('#tab-tickets-count');
+  if (tk.erreur && !tk.data) {
+    etat.textContent = '';
+    card.replaceChildren();
+    const box = htmlEl('div', 'empty', null, card);
+    htmlEl('div', null, 'Tickets GLPI indisponibles', box);
+    htmlEl('div', 'tk-erreur', tk.erreur, box);
+    ['ouverts', 'nouveaux', 'encours', 'attente', 'retard'].forEach((k) => setTile(`tile-tk-${k}`, '—', null, '—'));
+    compteur.hidden = true;
+    return;
+  }
+  if (!tk.data) return;
+  if (tk.data.lien) document.querySelectorAll('[data-glpi-link]').forEach((a) => { a.href = tk.data.lien + a.dataset.glpiLink; });
+  const tickets = tk.data.tickets;
+  const ouverts = tickets.filter(tkOuvert);
+  const parStatut = (...s) => ouverts.filter((t) => s.includes(t.statut));
+  const retards = ouverts.filter(tkRetard);
+  const urgents = ouverts.filter((t) => t.priorite >= 5);
+  const qui = tk.portee === 'moi' ? (tk.data.utilisateur ? `de ${tk.data.utilisateur}` : 'à moi') : 'tous';
+
+  setTile('tile-tk-ouverts', num(ouverts.length, 0), urgents.length ? 'serious' : null,
+    urgents.length ? `${urgents.length} de priorité très haute ou majeure` : `tickets ${qui}`);
+  setTile('tile-tk-nouveaux', num(parStatut(1).length, 0), parStatut(1).length ? 'warning' : null,
+    parStatut(1).length ? 'à prendre en charge' : 'aucun en attente de prise en charge');
+  setTile('tile-tk-encours', num(parStatut(2, 3).length, 0), null,
+    `${parStatut(2).length} attribués · ${parStatut(3).length} planifiés`);
+  setTile('tile-tk-attente', num(parStatut(4).length, 0), null, 'en attente d\'un retour');
+  setTile('tile-tk-retard', num(retards.length, 0), retards.length ? 'critical' : ouverts.length ? 'good' : null,
+    retards.length ? 'délai de résolution dépassé' : 'aucun délai de résolution dépassé');
+
+  compteur.hidden = !ouverts.length;
+  compteur.textContent = ouverts.length;
+  compteur.className = `tab-count ${retards.length ? 'critical' : 'neutral'}`;
+
+  const age = tk.recuA ? Math.round((Date.now() - tk.recuA) / 1000) : null;
+  etat.textContent = tk.erreur ? `Dernière réponse il y a ${age} s · ${tk.erreur}`
+    : `${tk.data.total > tickets.length ? `${tickets.length} sur ${tk.data.total}` : num(tickets.length, 0)} ticket${tickets.length > 1 ? 's' : ''} · mis à jour à ${new Date(tk.recuA).toLocaleTimeString('fr-FR')}`;
+  etat.className = tk.erreur ? 'muted tk-retard' : 'muted';
+
+  // Ouverts d'abord, puis priorité décroissante, puis dernière modification
+  const liste = tkFiltre(tickets).sort((a, b) => (tkOuvert(b) - tkOuvert(a)) || ((b.priorite || 0) - (a.priorite || 0))
+    || String(b.modifie || '').localeCompare(String(a.modifie || '')));
+  card.replaceChildren();
+  if (!liste.length) {
+    const vide = $('#tk-recherche').value.trim() ? 'Aucun ticket ne correspond à la recherche'
+      : tk.statut === 'ouverts' ? (tk.portee === 'moi' ? 'Aucun ticket ouvert pour vous' : 'Aucun ticket ouvert') : 'Aucun ticket';
+    const box = htmlEl('div', 'all-clear', null, card);
+    badge(box, 'good', vide);
+    return;
+  }
+  const table = htmlEl('table', 'data-table tk-table', null, card);
+  const tr = htmlEl('tr', null, null, htmlEl('thead', null, null, table));
+  [['N°', 'num'], ['Ticket'], ['Statut'], ['Priorité', 'col-prio'], ['Demandeur', 'col-pers'], ['Technicien', 'col-pers'],
+    ['Ouvert', 'col-date'], ['Modifié', 'col-date'], ['Échéance', 'col-date']]
+    .forEach(([h, cls]) => htmlEl('th', cls || null, h, tr));
+  const body = htmlEl('tbody', null, null, table);
+  const base = tkLienBase();
+  for (const t of liste) {
+    const row = htmlEl('tr', tkOuvert(t) ? null : 'tk-ferme', null, body);
+    htmlEl('td', 'num', `${t.id ?? '—'}`, row);
+    const cell = htmlEl('td', 'tk-titre', null, row);
+    const a = htmlEl('a', null, t.titre || '(sans titre)', cell);
+    a.href = `${base}/front/ticket.form.php?id=${encodeURIComponent(t.id)}`;
+    a.target = '_blank'; a.rel = 'noopener';
+    const meta = [TK_TYPES[t.type], t.categorie, t.groupes.length ? `groupe ${t.groupes.join(', ')}` : null].filter(Boolean);
+    if (meta.length) htmlEl('div', 'tk-meta', meta.join(' · '), cell);
+    const [cls, txt] = TK_STATUTS[t.statut] || ['clos', '—'];
+    htmlEl('span', `tk-statut ${cls}`, txt, htmlEl('td', null, null, row));
+    const prio = htmlEl('td', 'col-prio', null, row);
+    htmlEl('span', `tk-prio p${t.priorite || 0}`, TK_PRIORITES[t.priorite] || '—', prio);
+    const moi = tk.data.utilisateur;
+    for (const personnes of [t.demandeurs, t.techniciens]) {
+      const td = htmlEl('td', 'col-pers', null, row);
+      if (!personnes.length) td.textContent = '—';
+      personnes.forEach((p, i) => {
+        if (i) td.append(', ');
+        htmlEl('span', p === moi ? 'tk-moi' : null, p, td);
+      });
+    }
+    htmlEl('td', 'col-date', tkQuand(t.ouvert), row).title = t.ouvert || '';
+    htmlEl('td', 'col-date', tkQuand(t.modifie), row).title = t.modifie || '';
+    const ech = htmlEl('td', `col-date${tkRetard(t) ? ' tk-retard' : ''}`, t.echeance ? tkQuand(t.echeance) : '—', row);
+    if (t.echeance) ech.title = tkRetard(t) ? `Dépassée : ${t.echeance}` : t.echeance;
+  }
+}
+
+function marquerTicketsFiltre(cle) {
+  document.querySelectorAll(`[data-tk-${cle}]`)
+    .forEach((b) => b.setAttribute('aria-checked', String(b.getAttribute(`data-tk-${cle}`) === tk[cle])));
+}
+
+function selectTicketsFiltre(cle, valeur) {
+  if (tk[cle] === valeur) return;
+  tk[cle] = valeur;
+  localStorage.setItem(`sre-tk-${cle}`, valeur);
+  marquerTicketsFiltre(cle);
+  tk.data = null; tk.erreur = null;
+  tk.enCours = false; // la réponse en cours sera ignorée (compteur de demandes)
+  $('#tk-liste').replaceChildren();
+  $('#tk-etat').textContent = 'Chargement…';
+  pollTickets();
+}
+
+function initTickets() {
+  for (const cle of ['portee', 'statut']) {
+    document.querySelectorAll(`[data-tk-${cle}]`)
+      .forEach((b) => b.addEventListener('click', () => selectTicketsFiltre(cle, b.getAttribute(`data-tk-${cle}`))));
+    marquerTicketsFiltre(cle);
+  }
+  $('#tk-recherche').addEventListener('input', () => renderTickets());
+}
+
 // --- Onglets ------------------------------------------------------------------------------
-const ONGLETS = ['vue', 'alertes'];
+const ONGLETS = ['vue', 'alertes', 'tickets'];
 
 function selectTab(nom, focus) {
   if (!ONGLETS.includes(nom)) nom = 'vue';
@@ -1162,9 +1336,11 @@ function selectTab(nom, focus) {
   }
   if (focus) document.getElementById(`tab-${nom}`).focus();
   history.replaceState(null, '', nom === 'vue' ? location.pathname : `#${nom}`);
+  $('.filters').hidden = nom === 'tickets'; // la période ne concerne pas les tickets
   // Les graphiques dessinés pendant que leur onglet était masqué n'avaient pas de largeur
   requestAnimationFrame(redrawAll);
   if (nom === 'alertes') pollAlertes();
+  if (nom === 'tickets') pollTickets();
 }
 
 function initTabs() {
@@ -1323,10 +1499,13 @@ let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawAll, 150); });
 setHostLinks();
 initLogs();
+initTickets();
 initTabs();
 selectRange(rangeKey);
 pollAlertes();
+pollTickets(); // aussi hors de l'onglet : son libellé porte le nombre de tickets ouverts
 setInterval(refresh, REFRESH_MS);
 setInterval(pollAlertes, ALERTES_MS);
-// Onglet du navigateur de nouveau visible : alertes tout de suite (en arrière-plan, pas d'interrogation)
-document.addEventListener('visibilitychange', () => { if (!document.hidden) pollAlertes(); });
+setInterval(pollTickets, TICKETS_MS);
+// Onglet du navigateur de nouveau visible : alertes et tickets tout de suite (en arrière-plan, pas d'interrogation)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollAlertes(); pollTickets(); } });

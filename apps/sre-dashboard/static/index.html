@@ -32,6 +32,7 @@
   <div class="tabs" role="tablist" aria-label="Pages du tableau de bord">
     <button type="button" role="tab" id="tab-vue" data-tab="vue" aria-controls="panel-vue">Vue d'ensemble</button>
     <button type="button" role="tab" id="tab-alertes" data-tab="alertes" aria-controls="panel-alertes">Alertes <span id="tab-alertes-count" class="tab-count" hidden></span></button>
+    <button type="button" role="tab" id="tab-tickets" data-tab="tickets" aria-controls="panel-tickets">Tickets GLPI <span id="tab-tickets-count" class="tab-count neutral" hidden></span></button>
   </div>
 
   <nav class="filters" aria-label="Période">
@@ -150,12 +151,44 @@
       <article class="card" id="al-rules"></article>
     </section>
    </div>
+
+   <!-- Onglet Tickets GLPI : interrogé toutes les 30 s, en lecture seule -->
+   <div id="panel-tickets" role="tabpanel" aria-labelledby="tab-tickets" hidden>
+    <section class="section" aria-labelledby="tickets-title">
+      <div class="section-head">
+        <h2 id="tickets-title">Tickets GLPI</h2>
+        <p class="muted">Helpdesk GLPI interrogé toutes les 30 s · « Mes tickets » : ceux dont vous êtes demandeur ou technicien · cliquez sur un ticket pour l'ouvrir dans GLPI · <a href="http://srv-pilat.mshome.net:8080/front/ticket.php" data-host-link="8080:/front/ticket.php" data-glpi-link="/front/ticket.php">ouvrir GLPI</a></p>
+      </div>
+      <div class="tk-controls">
+        <div class="segmented" role="radiogroup" aria-label="Tickets affichés">
+          <button type="button" role="radio" data-tk-portee="moi">Mes tickets</button>
+          <button type="button" role="radio" data-tk-portee="tous">Tous les tickets</button>
+        </div>
+        <div class="segmented" role="radiogroup" aria-label="Statut des tickets">
+          <button type="button" role="radio" data-tk-statut="ouverts">Ouverts</button>
+          <button type="button" role="radio" data-tk-statut="tous">Tous, résolus et clos compris</button>
+        </div>
+        <label class="tk-recherche">Rechercher
+          <input type="search" id="tk-recherche" placeholder="titre, n°, catégorie, personne" maxlength="100">
+        </label>
+        <span id="tk-etat" class="muted" role="status">—</span>
+      </div>
+      <div class="tk-tiles">
+        <article class="card tile" id="tile-tk-ouverts"><h3>Ouverts</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tk-nouveaux"><h3>Nouveaux</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tk-encours"><h3>En cours</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tk-attente"><h3>En attente</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tk-retard"><h3>Échéance dépassée</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+      </div>
+      <article class="card" id="tk-liste"></article>
+    </section>
+   </div>
   </main>
 
   </div>
 
   <footer class="wrap footer">
-    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager (toutes les 2 s), Loki, demo-flask, Toxiproxy · lecture seule ·
+    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager (toutes les 2 s), Loki, demo-flask, Toxiproxy, GLPI (toutes les 30 s) · lecture seule ·
     documentation : <code>docs/sre-dashboard.md</code>
   </footer>
 

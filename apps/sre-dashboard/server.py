@@ -1,4 +1,4 @@
-"""Tableau de bord SRE de SRV-PILAT : SLO global et par catégorie, conteneurs, logs, VM, alertes.
+"""Tableau de bord SRE de SRV-PILAT : SLO global et par catégorie, conteneurs, logs, VM, alertes, tickets GLPI.
 
 Sert l'interface (static/) et relaie en lecture seule les API dont elle a besoin,
 pour que le navigateur n'ait qu'une seule origine à joindre :
@@ -11,21 +11,26 @@ pour que le navigateur n'ait qu'une seule origine à joindre :
   /api/chaos             -> demo-flask  /chaos               (état du mode panne)
   /api/toxiproxy         -> Toxiproxy   /proxies             (toxiques actifs)
   /api/logs              -> Loki        /loki/api/v1/query_range (logs d'un conteneur)
+  /api/glpi/tickets      -> GLPI        /apirest.php/search/Ticket (tickets, API REST historique)
 
 Seules des requêtes GET sont relayées : l'interface ne peut rien modifier. Pour les logs,
 le serveur construit lui-même la requête LogQL à partir d'un nom de conteneur vérifié.
+Pour GLPI, le serveur ouvre lui-même la session (compte GLPI_USER, ou jeton GLPI_USER_TOKEN) :
+le navigateur ne voit ni identifiant ni jeton, et ne choisit que deux filtres fixés.
 Bibliothèque standard seule.
 """
+import base64
 import json
 import mimetypes
 import os
 import re
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 STATIC = Path(__file__).with_name("static")
 PORT = int(os.getenv("PORT", "8090"))
@@ -35,10 +40,26 @@ ALERTMANAGER = os.getenv("ALERTMANAGER_URL", "http://alertmanager:9093")
 DEMO_FLASK = os.getenv("DEMO_FLASK_URL", "http://demo-flask:5000")
 TOXIPROXY = os.getenv("TOXIPROXY_URL", "http://toxiproxy:8474")
 LOKI = os.getenv("LOKI_URL", "http://loki:3100")
+GLPI = os.getenv("GLPI_URL", "http://glpi").rstrip("/")
+GLPI_USER = os.getenv("GLPI_USER", "")
+GLPI_PASSWORD = os.getenv("GLPI_PASSWORD", "")
+GLPI_USER_TOKEN = os.getenv("GLPI_USER_TOKEN", "")  # jeton d'API personnel, à la place du compte
+GLPI_APP_TOKEN = os.getenv("GLPI_APP_TOKEN", "")    # si le client d'API de GLPI en exige un
+GLPI_PUBLIC_URL = os.getenv("GLPI_PUBLIC_URL", "").rstrip("/")  # liens vers les tickets ; vide : même hôte, port 8080
 
 CONTENEUR = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,62}$")  # nom de conteneur Docker
 LOGS_MAX = 1000          # lignes renvoyées au plus
 LOGS_PERIODE_MAX = 7 * 86400  # secondes
+
+# Options de recherche des tickets GLPI (les mêmes de GLPI 10 à 11) -> champ renvoyé à la page
+GLPI_CHAMPS = {
+    "2": "id", "1": "titre", "12": "statut", "3": "priorite", "10": "urgence", "14": "type",
+    "7": "categorie", "15": "ouvert", "19": "modifie", "18": "echeance", "17": "resolu",
+    "4": "demandeurs", "5": "techniciens", "8": "groupes",
+}
+GLPI_LISTES = {"demandeurs", "techniciens", "groupes"}
+GLPI_ENTIERS = {"id", "statut", "priorite", "urgence", "type"}
+GLPI_MAX = {"ouverts": 500, "tous": 200}  # tickets renvoyés au plus, les plus récemment modifiés
 
 # Chemin public -> (cible, garder la chaîne de requête du navigateur)
 ROUTES = {
@@ -52,6 +73,86 @@ ROUTES = {
 }
 # Routes de l'onglet Alertes, interrogées toutes les 2 s : une source lente doit échouer vite
 RAPIDES = {"/api/prom/rules", "/api/am/alerts", "/api/am/silences"}
+
+
+class GlpiErreur(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Glpi:
+    """Session de l'API REST historique de GLPI (apirest.php), ouverte une fois puis réutilisée."""
+
+    def __init__(self):
+        self.session = None
+        self.verrou = threading.Lock()
+
+    @staticmethod
+    def configure():
+        return bool(GLPI_USER_TOKEN or (GLPI_USER and GLPI_PASSWORD))
+
+    @staticmethod
+    def appel(chemin, entetes, timeout=10):
+        if GLPI_APP_TOKEN:
+            entetes["App-Token"] = GLPI_APP_TOKEN
+        req = Request(f"{GLPI}/apirest.php/{chemin}", headers={"Accept": "application/json", **entetes})
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                return json.load(resp)
+        except HTTPError as e:
+            corps = e.read().decode(errors="replace")
+            try:  # GLPI répond ["ERROR_…", "message"]
+                code, message = json.loads(corps)[:2]
+            except (ValueError, TypeError):
+                code, message = "", corps[:300]
+            raise GlpiErreur(e.code, f"{code} {message}".strip()) from None
+        except (URLError, TimeoutError, OSError, ValueError) as e:
+            raise GlpiErreur(502, f"GLPI injoignable : {e}") from None
+
+    def ouvrir(self):
+        if GLPI_USER_TOKEN:
+            auth = f"user_token {GLPI_USER_TOKEN}"
+        else:
+            auth = "Basic " + base64.b64encode(f"{GLPI_USER}:{GLPI_PASSWORD}".encode()).decode()
+        self.session = self.appel("initSession", {"Authorization": auth}).get("session_token")
+        if not self.session:
+            raise GlpiErreur(502, "GLPI n'a pas renvoyé de session")
+
+    def get(self, chemin):
+        with self.verrou:
+            if not self.session:
+                self.ouvrir()
+            session = self.session
+        try:
+            return self.appel(chemin, {"Session-Token": session})
+        except GlpiErreur as e:
+            if e.status != 401:
+                raise
+            with self.verrou:  # session expirée, ou GLPI redémarré : une nouvelle, une seule fois
+                if self.session == session:
+                    self.ouvrir()
+                session = self.session
+            return self.appel(chemin, {"Session-Token": session})
+
+
+glpi = Glpi()
+
+
+def glpi_valeur(cle, v):
+    """Valeur d'une colonne de recherche GLPI : None, entier, texte, ou liste pour les acteurs."""
+    if cle in GLPI_LISTES:
+        if v in (None, ""):
+            return []
+        return [str(x) for x in (v if isinstance(v, list) else [v]) if x not in (None, "")]
+    if isinstance(v, list):  # plusieurs valeurs inattendues : la première
+        v = v[0] if v else None
+    if cle in GLPI_ENTIERS:
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return None
+    return None if v in ("", None) else str(v)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -124,6 +225,41 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"status": "success", "conteneur": nom, "requete": logql,
                              "lignes": lignes[:limite]})
 
+    def tickets(self, query):
+        """Tickets GLPI, les plus récemment modifiés en premier. Paramètres : portee (moi :
+        demandeur ou technicien, tous), statut (ouverts : ni résolus ni clos, tous)."""
+        if not Glpi.configure():
+            return self.send_json(503, {"status": "error",
+                                        "error": "GLPI non configuré : GLPI_USER et GLPI_PASSWORD, ou GLPI_USER_TOKEN"})
+        q = parse_qs(query)
+        portee = q.get("portee", ["moi"])[0]
+        statut = q.get("statut", ["ouverts"])[0]
+        if portee not in ("moi", "tous") or statut not in GLPI_MAX:
+            return self.send_json(400, {"status": "error", "error": "filtre invalide"})
+        params = [("criteria[0][field]", "12"), ("criteria[0][searchtype]", "equals"),
+                  ("criteria[0][value]", "notold" if statut == "ouverts" else "all")]
+        if portee == "moi":  # ET (demandeur = moi OU technicien = moi)
+            params += [("criteria[1][link]", "AND"),
+                       ("criteria[1][criteria][0][field]", "4"),
+                       ("criteria[1][criteria][0][searchtype]", "equals"),
+                       ("criteria[1][criteria][0][value]", "myself"),
+                       ("criteria[1][criteria][1][link]", "OR"),
+                       ("criteria[1][criteria][1][field]", "5"),
+                       ("criteria[1][criteria][1][searchtype]", "equals"),
+                       ("criteria[1][criteria][1][value]", "myself")]
+        params += [("forcedisplay[]", c) for c in GLPI_CHAMPS]
+        params += [("sort", "19"), ("order", "DESC"), ("range", f"0-{GLPI_MAX[statut] - 1}")]
+        try:
+            data = glpi.get("search/Ticket?" + urlencode(params))
+        except GlpiErreur as e:
+            return self.send_json(e.status if e.status >= 500 else 502, {"status": "error", "error": str(e)})
+        tickets = [{cle: glpi_valeur(cle, ligne.get(num)) for num, cle in GLPI_CHAMPS.items()}
+                   for ligne in data.get("data") or []]
+        self.send_json(200, {"status": "success", "portee": portee, "statut": statut,
+                             "utilisateur": None if GLPI_USER_TOKEN else GLPI_USER,
+                             "total": data.get("totalcount", len(tickets)), "tickets": tickets,
+                             "lien": GLPI_PUBLIC_URL or None})
+
     def do_GET(self):
         parts = urlsplit(self.path)
         path = parts.path
@@ -133,6 +269,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/logs":
             return self.logs(parts.query)
+
+        if path == "/api/glpi/tickets":
+            return self.tickets(parts.query)
 
         if path in ROUTES:
             target, keep_query = ROUTES[path]

@@ -2,7 +2,7 @@
 
 # SRV-PILAT — Tableau de bord SRE
 
-Le tableau de bord SRE est l'interface maison de SRV-PILAT. En deux onglets, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
+Le tableau de bord SRE est l'interface maison de SRV-PILAT. En deux onglets, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Un troisième onglet liste vos tickets GLPI. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
 
 Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**. Ses chiffres de SLO sont recalculés toutes les 15 s : voir [Fiabilité des chiffres](#fiabilité-des-chiffres).
 
@@ -26,6 +26,7 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | SLO par catégorie | Quelle partie de l'infrastructure est en défaut ? Quel conteneur, et que disent ses logs ? | SLO par catégorie ([SLO](slo.md#les-slo-par-catégorie)), sondes Blackbox, cAdvisor, logs Loki |
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
 | Onglet Alertes | Quelles alertes sont déclenchées ou sur le point de l'être ? Lesquelles sont silencées ? Quand se sont-elles déclenchées ? | Alertmanager, règles Prometheus (toutes les 2 s), série `ALERTS` |
+| Onglet Tickets GLPI | Quels tickets m'attendent ? Lesquels sont nouveaux, urgents ou en retard ? | API REST de GLPI (toutes les 30 s) |
 
 En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 15 secondes, au rythme du calcul du SLO. À droite des boutons de période, la **fraîcheur** dit de quand datent les chiffres ([détail](#fiabilité-des-chiffres)). En haut à droite, des liens mènent au portail, à Grafana et au site.
 
@@ -107,7 +108,7 @@ Sur un écran étroit, les colonnes Dispo. période et Latence disparaissent d'a
 
 ### Onglet Alertes
 
-La page a deux onglets : **Vue d'ensemble** (tout ce qui précède) et **Alertes**. L'onglet Alertes s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#alertes>. Son libellé porte le nombre d'alertes déclenchées, en rouge s'il y en a une critique, quel que soit l'onglet affiché.
+La page a trois onglets : **Vue d'ensemble** (tout ce qui précède), **Alertes** et **[Tickets GLPI](#onglet-tickets-glpi)**. L'onglet Alertes s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#alertes>. Son libellé porte le nombre d'alertes déclenchées, en rouge s'il y en a une critique, quel que soit l'onglet affiché.
 
 Il est **interrogé toutes les 2 s**, indépendamment de l'actualisation à 15 s du reste de la page : trois petites réponses JSON, sans calcul pour Prometheus. Une alerte y apparaît :
 
@@ -129,6 +130,28 @@ La tuile **Fraîcheur** donne l'âge de la plus ancienne des réponses d'Alertma
 
 La pastille d'état en haut de page se met à jour au même rythme : une alerte critique la passe au rouge en 2 s, sans attendre l'actualisation à 15 s. Quand l'onglet du navigateur est en arrière-plan, l'interrogation s'arrête ; elle reprend dès qu'il redevient visible.
 
+### Onglet Tickets GLPI
+
+Les tickets du helpdesk [GLPI](../apps/README.md#glpi-port-8080-et-glpi-db), en lecture seule. L'onglet s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#tickets>. Son libellé porte le nombre de tickets ouverts affichés, en rouge si l'un d'eux a dépassé son échéance. La page interroge GLPI toutes les 30 s, même hors de l'onglet, pour tenir ce nombre à jour. Le sélecteur de période est masqué : il ne concerne pas les tickets.
+
+Deux filtres, retenus par la page même après un rechargement :
+
+- **Mes tickets** (par défaut) : ceux dont le compte administrateur commun aux apps est demandeur ou technicien. **Tous les tickets** : tous ceux que ce compte peut voir.
+- **Ouverts** (par défaut) : ni résolus ni clos, jusqu'à 500. **Tous, résolus et clos compris** : les 200 derniers modifiés.
+
+Le champ **Rechercher** filtre la liste affichée sans interroger GLPI : numéro, titre, catégorie, groupe ou nom d'une personne.
+
+| Zone | Contenu |
+| --- | --- |
+| Ouverts | Nombre de tickets ouverts ; dessous, combien sont de priorité très haute ou majeure |
+| Nouveaux | Pas encore attribués : à prendre en charge |
+| En cours | Attribués ou planifiés |
+| En attente | En attente d'un retour |
+| Échéance dépassée | Ouverts dont le délai de résolution (SLA « temps de résolution » de GLPI) est passé |
+| Liste | Ouverts d'abord, puis par priorité décroissante et dernière modification. Pour chacun : numéro, titre (lien vers le ticket dans GLPI), type, catégorie, groupe, statut, priorité, demandeurs, techniciens, dates d'ouverture, de modification et d'échéance. Votre compte est mis en valeur parmi les personnes ; les tickets résolus et clos sont grisés |
+
+Les dates sont celles de GLPI, à son heure. L'échéance passe en rouge quand elle est dépassée.
+
 ## Fiabilité des chiffres
 
 Le SLO affiché vient des règles [slo-temps-reel.yml](../apps/prometheus/rules/slo-temps-reel.yml) ([le calcul](slo.md#le-calcul-temps-réel)), évaluées toutes les 15 s, au rythme des sondes. Les règles de [slo-infra.yml](../apps/prometheus/rules/slo-infra.yml), qui ne recalculent le budget que toutes les 5 min, restent pour les alertes et les tableaux Grafana : pendant une panne, Grafana montre donc le budget avec 1 à 6 min de retard, pas cette page.
@@ -146,7 +169,8 @@ Navigateur ──► sre-dashboard:8090 ──┬──► prometheus:9090    /a
                (server.py)          ├──► alertmanager:9093  /api/v2/alerts, /api/v2/silences
                                     ├──► loki:3100          /loki/api/v1/query_range (logs)
                                     ├──► demo-flask:5000    /chaos   (état du mode panne)
-                                    └──► toxiproxy:8474     /proxies (toxiques actifs)
+                                    ├──► toxiproxy:8474     /proxies (toxiques actifs)
+                                    └──► glpi:80            /apirest.php/initSession, /apirest.php/search/Ticket
 ```
 
 Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait deux choses :
@@ -163,9 +187,20 @@ Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait de
 | `/api/logs?conteneur=…` | Loki : logs d'un conteneur (`secondes`, `limite` jusqu'à 1 000, `filtre`). Le serveur construit lui-même la requête LogQL `{container="…"}` et vérifie le nom du conteneur : la page ne peut pas envoyer de LogQL libre |
 | `/api/chaos` | État du mode panne de demo-flask |
 | `/api/toxiproxy` | Liste des proxys et de leurs toxiques |
+| `/api/glpi/tickets?portee=…&statut=…` | GLPI : tickets (`portee` : `moi` ou `tous` ; `statut` : `ouverts` ou `tous`). Le serveur construit lui-même la recherche, n'accepte que ces quatre valeurs et renvoie des champs nommés (`titre`, `statut`, `demandeurs`…) |
 | `/healthz` | Santé du tableau de bord lui-même |
 
 Si une source ne répond pas, seule la carte concernée affiche une erreur ; le reste de la page continue de fonctionner.
+
+**Accès à GLPI.** Le serveur passe par l'API REST historique de GLPI (`apirest.php`, toujours présente dans GLPI 11). Il ouvre une session avec le compte administrateur commun aux apps, la garde, et en rouvre une si GLPI la refuse (expirée, ou GLPI redémarré). Le navigateur ne voit ni le compte ni la session. Côté GLPI, [`apps/glpi/set-admin.sh`](../apps/glpi/set-admin.sh) active l'API et la connexion par identifiant, et crée le client d'API « pilat-apps (tableau de bord SRE) », limité aux adresses du réseau Docker `pilat-apps`. Variables du conteneur :
+
+| Variable | Rôle |
+| --- | --- |
+| `GLPI_URL` | Adresse de GLPI vue du conteneur (`http://glpi`) |
+| `GLPI_USER`, `GLPI_PASSWORD` | Compte utilisé, donc celui des « mes tickets » (`admin_username`, `admin_password` de Terraform) |
+| `GLPI_USER_TOKEN` | Optionnel : jeton d'API personnel GLPI, à la place du compte (Préférences > Clés d'accès distant) |
+| `GLPI_APP_TOKEN` | Optionnel : jeton d'application, si le client d'API de GLPI en exige un |
+| `GLPI_PUBLIC_URL` | Optionnel : adresse de GLPI pour les liens de la page ; vide, la page prend son propre hôte, port 8080 |
 
 ## Déploiement et supervision
 
@@ -173,6 +208,7 @@ Le tableau de bord se déploie comme les autres outils, par le module `service` 
 
 - image `python:3.12-alpine`, sans construction : le dossier [`apps/sre-dashboard/`](../apps/sre-dashboard/) est monté en lecture seule dans `/app` ;
 - port 8090, catégorie Supervision du portail ;
+- variables `GLPI_*` pour l'onglet Tickets GLPI ;
 - healthcheck Docker sur `/healthz` ;
 - démarre après Prometheus, Alertmanager et Loki.
 
@@ -185,14 +221,14 @@ Il est lui-même supervisé :
 
 | Fichier | Contenu |
 | --- | --- |
-| [`apps/sre-dashboard/server.py`](../apps/sre-dashboard/server.py) | Serveur et relais : adresses des sources (variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL`), table `ROUTES`, relais des logs (`logs`) |
+| [`apps/sre-dashboard/server.py`](../apps/sre-dashboard/server.py) | Serveur et relais : adresses des sources (variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL`, `GLPI_*`), table `ROUTES`, relais des logs (`logs`), session GLPI (`Glpi`) et recherche des tickets (`tickets`, colonnes dans `GLPI_CHAMPS`) |
 | [`apps/sre-dashboard/static/index.html`](../apps/sre-dashboard/static/index.html) | Structure de la page : sections, tuiles, emplacements des graphiques, fenêtre des logs |
 | [`apps/sre-dashboard/static/style.css`](../apps/sre-dashboard/static/style.css) | Charte Pilat (variables CSS : papier, cuivre, couleurs des séries et des états), mise en page |
 | [`apps/sre-dashboard/static/app.js`](../apps/sre-dashboard/static/app.js) | Requêtes PromQL, calculs, graphiques, catégories, logs, actualisation |
 
 Recettes courantes, toutes dans `app.js` :
 
-- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlertesHistorique`, `loadChaos`) ; l'onglet Alertes passe par `pollAlertes` (rythme `ALERTES_MS`, 2 s) et `renderAlertes` ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
+- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlertesHistorique`, `loadChaos`) ; l'onglet Alertes passe par `pollAlertes` (rythme `ALERTES_MS`, 2 s) et `renderAlertes` ; l'onglet Tickets GLPI par `pollTickets` (rythme `TICKETS_MS`, 30 s) et `renderTickets` ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart-card" id="chart-x"></article>` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
 - **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).
@@ -273,4 +309,8 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | Fraîcheur en rouge, « Mesure du SLO interrompue » | Règles `slo-temps-reel.yml` non chargées ou Prometheus arrêté | Requête `slo_tr:infra_mesure:minutes` dans Prometheus ; page Status > Rule health |
 | SLI sur 30 jours rouge, budget large | Historique court après un test de panne | Normal : voir [SLO](slo.md#les-slo-par-catégorie) |
 | La fenêtre des logs est vide | Rien de journalisé sur la période, ou Loki injoignable | Élargissez la période ; `curl -s "localhost:8090/api/logs?conteneur=demo-flask&limite=3"` dans la VM |
+| Onglet Tickets : « GLPI non configuré » | Variables `GLPI_USER` et `GLPI_PASSWORD` absentes du conteneur | Redéployez : `tf apply` les ajoute depuis [`app-sre-dashboard.tf`](../terraform/app-sre-dashboard.tf) |
+| Onglet Tickets : « ERROR_API_DISABLED » ou « ERROR_NOT_ALLOWED_IP » | API GLPI non activée, ou client d'API absent (GLPI réinstallé à la main, réseau recréé) | Relancez le script : `tf apply -replace=terraform_data.glpi_admin` dans la VM ; dans GLPI, Configuration > Générale > API |
+| Onglet Tickets : « ERROR_GLPI_LOGIN » | Mot de passe du compte changé dans GLPI, plus le même que `admin_password` | Remettez-le, ou relancez le script comme ci-dessus |
+| Onglet Tickets vide alors que GLPI a des tickets | Filtre « Mes tickets » : le compte admin n'est ni demandeur ni technicien | Choisissez « Tous les tickets » ; `curl -s "localhost:8090/api/glpi/tickets?portee=tous"` dans la VM |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |

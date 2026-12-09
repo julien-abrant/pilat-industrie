@@ -63,9 +63,10 @@ module "glpi" {
   depends_on = [module.glpi_db]
 }
 
-# Compte administrateur : apps/glpi/set-admin.sh, relancé si GLPI est recréé ou si le compte change
+# Compte administrateur et API REST : apps/glpi/set-admin.sh, relancé si GLPI est recréé,
+# si le compte change ou si le script change
 resource "terraform_data" "glpi_admin" {
-  triggers_replace = [module.glpi.id, var.admin_username, sha256(var.admin_password)]
+  triggers_replace = [module.glpi.id, var.admin_username, sha256(var.admin_password), filesha256("${var.apps_root}/glpi/set-admin.sh")]
 
   provisioner "local-exec" {
     command = "sh ${var.apps_root}/glpi/set-admin.sh"

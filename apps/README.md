@@ -239,16 +239,16 @@ Si la double authentification est activée sur le compte : `KUMA_2FA=123456 kuma
 
 ### sre-dashboard (port 8090)
 
-Le tableau de bord SRE maison : SLO global de l'infrastructure, SLO par catégorie avec les conteneurs et leurs logs (via Loki), VM et alertes sur une page. Le [guide du tableau de bord SRE](../docs/sre-dashboard.md) explique chaque graphique.
+Le tableau de bord SRE maison : SLO global de l'infrastructure, SLO par catégorie avec les conteneurs et leurs logs (via Loki), VM, alertes et tickets GLPI. Le [guide du tableau de bord SRE](../docs/sre-dashboard.md) explique chaque graphique.
 
 | Fichier | Rôle |
 | --- | --- |
-| `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, les logs Loki d'un conteneur, l'état du mode panne de demo-flask et Toxiproxy |
+| `server.py` | Sert la page et relaie en lecture seule (GET) Prometheus, Alertmanager, les logs Loki d'un conteneur, l'état du mode panne de demo-flask, Toxiproxy et les tickets GLPI (API REST, compte admin) |
 | `static/index.html`, `static/style.css` | Structure de la page, charte graphique du site et du portail |
 | `static/app.js` | Requêtes PromQL, graphiques SVG, actualisation toutes les 15 s |
 
 - **Modifier une requête ou un graphique** : dans `static/app.js`, une fonction `load…` par section. Rechargez la page après le déploiement ; seul un changement de `server.py` demande `docker restart sre-dashboard`.
-- **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL` (par défaut les noms de conteneur).
+- **Changer une source** : variables `PROMETHEUS_URL`, `ALERTMANAGER_URL`, `LOKI_URL`, `DEMO_FLASK_URL`, `TOXIPROXY_URL`, `GLPI_URL` (par défaut les noms de conteneur). Pour GLPI, aussi `GLPI_USER` et `GLPI_PASSWORD` ou `GLPI_USER_TOKEN` ([détail](../docs/sre-dashboard.md#onglet-tickets-glpi)).
 - **Objectif du SLO** : `SLO_TARGET` dans `app.js` doit suivre `slo:infra:objectif` dans `apps/prometheus/rules/slo-infra.yml` (il vaut aussi pour les catégories).
 
 Validation (syntaxe Python) :
@@ -403,7 +403,7 @@ Fichier : `apps/tempo/tempo.yaml`.
 
 **Après l'installation :**
 
-1. **Compte** : Terraform lance `apps/glpi/set-admin.sh` une fois GLPI installé. Le super-administrateur `glpi` est renommé selon `admin_username` et reçoit `admin_password`, et les autres comptes par défaut (`post-only`, `tech`, `normal`) sont désactivés. Connectez-vous avec le compte admin.
+1. **Compte** : Terraform lance `apps/glpi/set-admin.sh` une fois GLPI installé. Le super-administrateur `glpi` est renommé selon `admin_username` et reçoit `admin_password`, et les autres comptes par défaut (`post-only`, `tech`, `normal`) sont désactivés. Connectez-vous avec le compte admin. Le même script active l'API REST (avec connexion par identifiant) pour le seul réseau Docker `pilat-apps` : l'onglet [Tickets GLPI](../docs/sre-dashboard.md#onglet-tickets-glpi) du tableau de bord SRE s'en sert.
 2. **Mails** : Configuration > Notifications > Configuration des suivis par courriels :
 
    | Champ | Valeur |
