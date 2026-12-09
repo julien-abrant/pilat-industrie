@@ -1,4 +1,4 @@
-# Tableau de bord SRE : SLO global et par catégorie, conteneurs et leurs logs, VM, alertes, tickets GLPI — apps/sre-dashboard
+# Tableau de bord SRE : SLO global et par catégorie, conteneurs et leurs logs, VM, alertes, matériel, tickets GLPI — apps/sre-dashboard
 # Interface maison : un petit serveur Python sert la page et relaie en lecture seule
 # Prometheus, Alertmanager, Loki (logs), demo-flask (/chaos), Toxiproxy (/proxies) et GLPI (tickets).
 

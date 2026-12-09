@@ -49,6 +49,41 @@ groups:
         annotations:
           summary: "Moins de 15 % d'espace libre sur / ({{ $value | humanize }} %)"
 
+      # Prévisions de saturation (régression linéaire de predict_linear), comme l'onglet Matériel
+      # du tableau de bord SRE : prévenir avant que le disque ou la mémoire ne soient pleins
+      - alert: DisqueSaturationPrevue
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}[7d], 7 * 86400) < 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Au rythme des 7 derniers jours, / sera plein dans moins de 7 jours"
+
+      - alert: DisqueSaturationImminente
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Au rythme des 6 dernières heures, / sera plein dans moins de 24 h"
+
+      - alert: MemoireSaturationPrevue
+        # Seulement sous 50 % de mémoire disponible : la montée en charge qui suit un démarrage ne compte pas
+        expr: predict_linear(node_memory_MemAvailable_bytes[24h], 3 * 86400) < 0 and node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.5
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Au rythme des dernières 24 h, la mémoire de SRV-PILAT sera épuisée dans moins de 3 jours (fuite ?)"
+
+      - alert: StockageDockerNonMesure
+        expr: time() - pilat_stockage_collecte_timestamp_seconds > 900 or absent(pilat_stockage_collecte_timestamp_seconds)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Le stockage Docker n'est plus mesuré (timer pilat-stockage-docker) : pas de prévision pour les volumes et les journaux"
+
       - alert: FlaskTauxErreurEleve
         expr: |
           sum(rate(traces_spanmetrics_calls_total{service="demo-flask", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[5m]))

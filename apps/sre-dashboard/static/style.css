@@ -403,3 +403,31 @@ main { padding-bottom: 32px; }
 .tk-erreur { margin-top: 6px; font-style: normal; font-family: ui-monospace, Consolas, monospace; font-size: .76rem; overflow-wrap: anywhere; }
 @media (max-width: 1000px) { .tk-table .col-prio, .tk-table .col-date:not(:last-child) { display: none; } }
 @media (max-width: 700px) { .tk-table .col-pers { display: none; } }
+
+/* Onglet Matériel : serveur hôte, tendances et prévisions, conteneurs */
+.hw-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.hw-tiles .tile-value, .tr-tiles .tile-value { font-size: 1.55rem; white-space: nowrap; }
+.tr-controls { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.tr-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1000px) { .hw-tiles, .tr-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .hw-tiles, .tr-tiles { grid-template-columns: 1fr; } }
+.tr-table td { vertical-align: middle; padding-block: 6px; white-space: nowrap; }
+.tr-table td:first-child { white-space: normal; }
+.tr-table .tk-meta { font-variant-numeric: tabular-nums; }
+.tr-groupe th { text-align: left; padding-top: 14px; color: var(--copper-dark); font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--line); }
+.tr-ligne { cursor: pointer; }
+.tr-ligne:hover { background: var(--paper); }
+.tr-ligne:focus-visible { outline: 2px solid var(--copper); outline-offset: -2px; }
+.tr-ligne.choisie { background: var(--paper-alt); box-shadow: inset 3px 0 0 var(--copper); }
+.tr-pente.hausse { font-weight: 600; }
+.tr-pente.baisse, .tr-pente.stable { color: var(--muted); }
+.tr-table .badge { justify-content: flex-end; }
+.spark { display: inline-block; vertical-align: middle; }
+.chart .futur { fill: var(--paper); }
+.lien-tendance { font: inherit; font-weight: inherit; color: var(--copper-dark); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.lien-tendance:hover { color: var(--copper); }
+.lien-tendance:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+#ct-table { overflow-x: auto; }
+.ct-table .alert-tag { margin-left: 6px; }
+@media (max-width: 1200px) { .tr-table .col-fiab, .tr-table .col-cap, .ct-table .col-io, .ct-table .col-net { display: none; } }
+@media (max-width: 900px) { .tr-table .col-spark, .tr-table .col-pct, .ct-table .col-cpu, .ct-table .col-age { display: none; } }

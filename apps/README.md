@@ -271,6 +271,8 @@ command = ["--path.rootfs=/host", "--web.listen-address=:9100", "--collector.sys
 
 Il tourne sur le réseau de la VM. Si vous changez son port, changez aussi la cible `host.docker.internal:9100` dans `prometheus.yml`.
 
+Son collecteur textfile lit `/var/lib/pilat/textfile` (option `--collector.textfile.directory`). Le script [`stockage-docker.sh`](node-exporter/stockage-docker.sh) y écrit toutes les 5 min la place occupée par les volumes, journaux et images Docker (timer systemd `pilat-stockage-docker`, installé par `provision/deploy-apps.sh`, commande `stockage-docker` dans la VM) : voir l'[onglet Matériel](../docs/sre-dashboard.md#onglet-matériel) du tableau de bord SRE.
+
 ### cadvisor (port 8081)
 
 Pas de fichier de config ; options dans `command` (`terraform/app-cadvisor.tf`) :

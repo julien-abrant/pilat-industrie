@@ -7,9 +7,10 @@
  *   - les chiffres d'une section viennent d'une seule requête (même évaluation des règles),
  *     et l'heure de référence est celle de Prometheus, pas celle du poste.
  *
- * Trois onglets : Vue d'ensemble (actualisée toutes les 15 s), Alertes (Alertmanager et
- * règles Prometheus interrogés toutes les 2 s, voir pollAlertes) et Tickets GLPI (toutes
- * les 30 s, voir pollTickets).
+ * Quatre onglets : Vue d'ensemble (actualisée toutes les 15 s), Alertes (Alertmanager et
+ * règles Prometheus interrogés toutes les 2 s, voir pollAlertes), Matériel (serveur hôte et
+ * conteneurs toutes les 15 s, tendances et prévisions de saturation toutes les 5 min, voir
+ * loadMateriel) et Tickets GLPI (toutes les 30 s, voir pollTickets).
  *
  * Interroge le serveur (server.py), qui relaie en lecture seule Prometheus,
  * Alertmanager, Loki, demo-flask, Toxiproxy et GLPI. Graphiques en SVG, sans bibliothèque.
@@ -1323,8 +1324,658 @@ function initTickets() {
   $('#tk-recherche').addEventListener('input', () => renderTickets());
 }
 
+// --- Onglet Matériel : serveur hôte, conteneurs, tendances et prévisions de saturation ---------
+// Mesures en direct (node-exporter, cAdvisor) à chaque actualisation de 15 s, onglet ouvert
+// seulement. Tendances : régression linéaire (moindres carrés) sur une fenêtre de 24 h, 7 j ou
+// 30 j, faite ici sur les moyennes de chaque pas ; recalculées toutes les 5 min, onglet ouvert ou
+// non (le libellé de l'onglet et l'état général en dépendent). Le stockage Docker vient du
+// collecteur textfile de node-exporter (apps/node-exporter/stockage-docker.sh, toutes les 5 min).
+const TENDANCES = {
+  '24h': { seconds: 86400, step: 600, label: '24 h' },
+  '7d': { seconds: 604800, step: 3600, label: '7 jours' },
+  '30d': { seconds: 2592000, step: 14400, label: '30 jours' },
+};
+const TENDANCE_MS = 5 * 60000;
+const HORIZON_J = 5 * 365;        // au-delà : « plus de 5 ans »
+const SATURATION_CRITIQUE_J = 7;  // mêmes seuils que les alertes DisqueSaturationPrevue
+const SATURATION_ALERTE_J = 30;
+const FS = 'fstype=~"ext[234]|xfs|btrfs|vfat"';
+const RESEAU = 'device!~"lo|veth.*|docker.*|br-.*"';
+const mat = {
+  fenetre: TENDANCES[localStorage.getItem('sre-tendance')] ? localStorage.getItem('sre-tendance') : '7d',
+  choix: localStorage.getItem('sre-tendance-choix') || 'disque:/',
+  hote: [], conteneurs: {}, calculeA: 0, fenetreCalculee: null, enCours: null, erreur: null, stockageAge: null,
+  direct: null, // dernières mesures des conteneurs (CPU, réseau…), pour redessiner le tableau
+};
+
+function taille(v, signe) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  const a = Math.abs(v);
+  const [d, u] = [[1024 ** 4, 'To'], [1024 ** 3, 'Go'], [1024 ** 2, 'Mo'], [1024, 'Ko']].find(([x]) => a >= x) || [1, 'o'];
+  const x = v / d;
+  return `${signe && v > 0 ? '+' : ''}${num(x, Math.abs(x) < 10 && d > 1 ? 1 : 0)} ${u}`;
+}
+// Graduation en octets : même unité sur tout l'axe, assez de décimales pour distinguer les graduations
+function axeOctets(v, max, pas) {
+  const [d, u] = [[1024 ** 4, 'To'], [1024 ** 3, 'Go'], [1024 ** 2, 'Mo'], [1024, 'Ko']].find(([x]) => Math.abs(max) >= x) || [1, 'o'];
+  const dec = Math.min(2, Math.max(0, Math.ceil(-Math.log10(pas / d))));
+  return `${num(v / d, dec)} ${u}`;
+}
+const debit = (v) => (v === null || v === undefined ? '—' : `${taille(v)}/s`);
+const UNITES = {
+  octets: { fmt: taille, axe: (v) => taille(v) },
+  pct: { fmt: (v, s) => `${s && v > 0 ? '+' : ''}${num(v, Math.abs(v) < 10 ? 1 : 0)} %`, axe: (v) => `${num(v, 0)} %` },
+  nombre: { fmt: (v, s) => `${s && v > 0 ? '+' : ''}${num(v, 0)}`, axe: axisNum },
+};
+
+function joursTexte(j) {
+  if (j === null || j === undefined || !Number.isFinite(j)) return '—';
+  if (j > HORIZON_J) return 'plus de 5 ans';
+  if (j < 1) return `${num(Math.max(j * 24, 0), 0)} h`;
+  if (j < 60) return `${num(j, j < 10 ? 1 : 0)} j`;
+  if (j < 730) return `${num(j / 30.44, 0)} mois`;
+  return `${num(j / 365.25, 1)} ans`;
+}
+const dateCourte = (t) => new Date(t * 1000).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' });
+const depuisTexte = (s) => (s === null || s === undefined ? '—' : duration(s / 60));
+
+// Droite des moindres carrés sur [[t, v]] : pente (unité par seconde), ordonnée, R², couverture
+function regression(points) {
+  const p = points.filter(([, v]) => v !== null && Number.isFinite(v));
+  if (p.length < 3) return null;
+  const n = p.length;
+  const mt = p.reduce((s, [t]) => s + t, 0) / n;
+  const mv = p.reduce((s, [, v]) => s + v, 0) / n;
+  let sxx = 0; let sxy = 0; let syy = 0;
+  for (const [t, v] of p) { sxx += (t - mt) ** 2; sxy += (t - mt) * (v - mv); syy += (v - mv) ** 2; }
+  if (!sxx) return null;
+  const pente = sxy / sxx;
+  return { pente, a: mv - pente * mt, r2: syy ? (sxy * sxy) / (sxx * syy) : 1, debut: p[0][0], fin: p[n - 1][0], n };
+}
+
+// Tendance d'une ressource. r : { cle, groupe, nom, detail, unite, actuel, capacite, libre, lisse, points }
+//   capacite : la ressource sature quand elle l'atteint ; sinon libre = place qu'elle peut encore
+//   prendre (disque libre pour un volume, mémoire disponible pour un conteneur) ;
+//   lisse : mesure bruitée (CPU, mémoire), la projection part de la droite plutôt que de la dernière valeur.
+function analyser(r, fenetre) {
+  const reg = regression(r.points);
+  const t = maintenant();
+  const parJour = reg ? reg.pente * 86400 : null;
+  const base = reg && r.lisse ? reg.a + reg.pente * t : r.actuel;
+  const reste = r.capacite != null ? (base == null ? null : r.capacite - base) : r.libre;
+  const echelle = r.capacite != null ? r.capacite : (r.actuel || 0) + (r.libre || 0);
+  const couverture = reg ? Math.min(1, (reg.fin - reg.debut) / fenetre.seconds) : 0;
+  let etat = 'inconnu';
+  if (reg && r.actuel != null) {
+    // Stable : moins de 0,5 % de la capacité (ou de la place disponible) en 30 jours
+    if (Math.abs(parJour) * 30 < 0.005 * echelle) etat = 'stable';
+    else etat = parJour > 0 ? 'hausse' : 'baisse';
+  }
+  const jours = etat === 'hausse' && reste != null ? Math.max(0, reste) / parJour : null;
+  const fiabilite = !reg ? null : couverture < 0.5 ? 'courte' : reg.r2 >= 0.8 ? 'forte' : reg.r2 >= 0.5 ? 'moyenne' : 'faible';
+  let niveau = etat === 'inconnu' ? 'nodata' : 'good';
+  if (jours !== null && jours < SATURATION_ALERTE_J) niveau = jours < SATURATION_CRITIQUE_J ? 'critical' : 'warning';
+  // Prévision peu sûre : pas d'état critique sur sa seule foi. Trop peu d'historique (moins de 6
+  // points ou de 10 % de la fenêtre, après un redémarrage par exemple), ou mesure bruitée (CPU,
+  // mémoire) très irrégulière : la prévision reste affichée, en gris, sans compter comme un risque
+  const peuSure = fiabilite === 'courte' && (reg.n < 6 || couverture < 0.1) || fiabilite === 'faible' && r.lisse;
+  if (jours !== null && peuSure) niveau = 'nodata';
+  else if (niveau === 'critical' && (fiabilite === 'faible' || fiabilite === 'courte')) niveau = 'warning';
+  return { ...r, reg, parJour, pctJour: parJour !== null && r.actuel ? (parJour / r.actuel) * 100 : null,
+    pctCapJour: parJour !== null && echelle ? (parJour / echelle) * 100 : null,
+    jours, etat, fiabilite, couverture, niveau, base, echelle };
+}
+
+async function promPlage(query, secondes, pas) {
+  const end = Math.floor(maintenant());
+  const data = await getJSON('/api/prom/query_range?' + new URLSearchParams({ query, start: end - secondes, end, step: pas }));
+  return data.data.result.map((res) => ({
+    metric: res.metric,
+    points: res.values.map(([t, v]) => [Number(t), v === 'NaN' ? null : Number(v)]),
+  }));
+}
+
+const parNom = (res, cle) => Object.fromEntries(res.map((s) => [s.metric[cle], s.value[1] === 'NaN' ? null : Number(s.value[1])]));
+const pointsDe = (res, cle, val) => (res.find((s) => s.metric[cle] === val) || { points: [] }).points;
+// Les trois séries de plus forte moyenne sur la période
+const moyenne = (pts) => { const v = pts.filter(([, x]) => x !== null).map(([, x]) => x); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : 0; };
+const top3 = (series) => [...series].sort((a, b) => moyenne(b.points) - moyenne(a.points)).slice(0, 3);
+
+async function chargerTendances() {
+  const f = TENDANCES[mat.fenetre];
+  const cle = mat.fenetre;
+  const P = `${f.step}s`;
+  const R = (m) => `avg_over_time(${m}[${P}])`;
+  const plage = (q) => promPlage(q, f.seconds, f.step);
+  const [instant, histo] = await Promise.all([
+    Promise.all([
+      prom(`node_filesystem_size_bytes{${FS}}`),
+      prom(`node_filesystem_avail_bytes{${FS}}`),
+      prom('node_filesystem_files{mountpoint="/"} - node_filesystem_files_free{mountpoint="/"}'),
+      prom('node_filesystem_files{mountpoint="/"}'),
+      prom('node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes'),
+      prom('node_memory_MemTotal_bytes'),
+      prom('node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes'),
+      prom('node_memory_SwapTotal_bytes'),
+      prom('(1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100'),
+      prom('sum by (type) (pilat_stockage_bytes{type=~"volume|logs|couche"})'),
+      prom('pilat_stockage_bytes{type="dossier"}'),
+      prom('sum by (conteneur) (pilat_stockage_bytes{conteneur!=""})'),
+      prom('sum by (name) (container_memory_working_set_bytes{name!=""})'),
+      prom('node_memory_MemAvailable_bytes'),
+      prom('time() - pilat_stockage_collecte_timestamp_seconds'),
+    ]),
+    Promise.all([
+      plage(`${R(`node_filesystem_size_bytes{${FS}}`)} - ${R(`node_filesystem_avail_bytes{${FS}}`)}`),
+      plage(`${R('node_filesystem_files{mountpoint="/"}')} - ${R('node_filesystem_files_free{mountpoint="/"}')}`),
+      plage(`${R('node_memory_MemTotal_bytes')} - ${R('node_memory_MemAvailable_bytes')}`),
+      plage(`${R('node_memory_SwapTotal_bytes')} - ${R('node_memory_SwapFree_bytes')}`),
+      plage(`(1 - avg(rate(node_cpu_seconds_total{mode="idle"}[${P}]))) * 100`),
+      plage(`sum by (type) (${R('pilat_stockage_bytes{type=~"volume|logs|couche"}')})`),
+      plage(R('pilat_stockage_bytes{type="dossier"}')),
+      plage(`sum by (conteneur) (${R('pilat_stockage_bytes{conteneur!=""}')})`),
+      plage(`sum by (name) (${R('container_memory_working_set_bytes{name!=""}')})`),
+    ]),
+  ]);
+  if (cle !== mat.fenetre) return; // la fenêtre a changé pendant le calcul : le suivant l'emporte
+  const [taillesFs, libresFs, inodes, inodesMax, mem, memMax, swap, swapMax, cpu, dockerParType, dossiers,
+    disqueCt, memCt, memDispo, ageStockage] = instant;
+  const [hFs, hInodes, hMem, hSwap, hCpu, hDockerType, hDossiers, hDisqueCt, hMemCt] = histo;
+  const tailleFs = parNom(taillesFs, 'mountpoint');
+  const libreFs = parNom(libresFs, 'mountpoint');
+  const libreRacine = libreFs['/'] ?? null;
+  const memLibre = scalar(memDispo);
+  mat.stockageAge = scalar(ageStockage);
+
+  const lignes = [];
+  // Systèmes de fichiers : / d'abord
+  for (const mp of Object.keys(tailleFs).sort((a, b) => (a !== '/') - (b !== '/') || a.localeCompare(b))) {
+    lignes.push({ cle: `disque:${mp}`, groupe: 'Serveur hôte', nom: `Disque ${mp}`, detail: (taillesFs.find((s) => s.metric.mountpoint === mp) || { metric: {} }).metric.device,
+      unite: 'octets', actuel: tailleFs[mp] - libreFs[mp], capacite: tailleFs[mp], points: pointsDe(hFs, 'mountpoint', mp) });
+  }
+  lignes.push({ cle: 'inodes:/', groupe: 'Serveur hôte', nom: 'Inodes de /', detail: 'fichiers et dossiers', unite: 'nombre',
+    actuel: scalar(inodes), capacite: scalar(inodesMax), points: hInodes[0] ? hInodes[0].points : [] });
+  lignes.push({ cle: 'mem', groupe: 'Serveur hôte', nom: 'Mémoire', detail: 'utilisée, hors cache', unite: 'octets', lisse: true,
+    actuel: scalar(mem), capacite: scalar(memMax), points: hMem[0] ? hMem[0].points : [] });
+  if (scalar(swapMax)) {
+    lignes.push({ cle: 'swap', groupe: 'Serveur hôte', nom: 'Swap', detail: 'mémoire déportée sur disque', unite: 'octets', lisse: true,
+      actuel: scalar(swap), capacite: scalar(swapMax), points: hSwap[0] ? hSwap[0].points : [] });
+  }
+  lignes.push({ cle: 'cpu', groupe: 'Serveur hôte', nom: 'CPU', detail: 'moyenne de chaque pas', unite: 'pct', lisse: true,
+    actuel: scalar(cpu), capacite: 100, points: hCpu[0] ? hCpu[0].points : [] });
+  // Stockage Docker : il prend sur le disque /, sans capacité propre
+  const typeDocker = parNom(dockerParType, 'type');
+  const DOCKER = { volume: ['Volumes Docker', 'données des conteneurs'], logs: ['Journaux des conteneurs', 'fichiers json-file'], couche: ['Couches inscriptibles', 'fichiers écrits hors volume'] };
+  for (const [type, [nom, detail]] of Object.entries(DOCKER)) {
+    if (typeDocker[type] === undefined) continue;
+    lignes.push({ cle: `docker:${type}`, groupe: 'Stockage Docker', nom, detail, unite: 'octets', actuel: typeDocker[type],
+      capacite: null, libre: libreRacine, points: pointsDe(hDockerType, 'type', type) });
+  }
+  const dossier = parNom(dossiers, 'nom');
+  for (const [d, detail] of [['/var/lib/containerd', 'images et couches'], ['/var/lib/docker', 'volumes, journaux, cache']]) {
+    if (dossier[d] === undefined) continue;
+    lignes.push({ cle: `dossier:${d}`, groupe: 'Stockage Docker', nom: d, detail, unite: 'octets', actuel: dossier[d],
+      capacite: null, libre: libreRacine, points: pointsDe(hDossiers, 'nom', d) });
+  }
+  mat.hote = lignes.map((r) => analyser(r, f));
+
+  // Conteneurs : mémoire (sature la mémoire disponible de la VM) et disque (remplit /)
+  const disque = parNom(disqueCt, 'conteneur');
+  const memoire = parNom(memCt, 'name');
+  const conteneurs = {};
+  for (const c of new Set([...Object.keys(memoire), ...Object.keys(disque)])) {
+    conteneurs[c] = {
+      mem: analyser({ cle: `ct-mem:${c}`, groupe: 'Conteneur', nom: `Mémoire de ${NOMS[c] || c}`, detail: c, unite: 'octets', lisse: true,
+        actuel: memoire[c] ?? null, capacite: null, libre: memLibre, points: pointsDe(hMemCt, 'name', c) }, f),
+      disque: analyser({ cle: `ct-disque:${c}`, groupe: 'Conteneur', nom: `Disque de ${NOMS[c] || c}`, detail: `${c} · volumes, journaux, couche`, unite: 'octets',
+        actuel: disque[c] ?? null, capacite: null, libre: libreRacine, points: pointsDe(hDisqueCt, 'conteneur', c) }, f),
+    };
+  }
+  mat.conteneurs = conteneurs;
+  mat.calculeA = Date.now();
+  mat.fenetreCalculee = cle;
+  mat.erreur = null;
+}
+
+// Toutes les tendances, hôte et conteneurs, les plus urgentes d'abord
+function toutesTendances() {
+  const ct = Object.values(mat.conteneurs).flatMap((c) => [c.mem, c.disque]);
+  return [...mat.hote, ...ct];
+}
+const parUrgence = (a, b) => (a.jours ?? Infinity) - (b.jours ?? Infinity);
+
+// Résumé pour l'état général et le libellé de l'onglet
+function resumeMateriel() {
+  const risques = toutesTendances().filter((r) => r.niveau === 'critical' || r.niveau === 'warning').sort(parUrgence);
+  return { risques, critiques: risques.filter((r) => r.niveau === 'critical') };
+}
+
+async function majTendances(force) {
+  const perime = force || mat.fenetreCalculee !== mat.fenetre || Date.now() - mat.calculeA > TENDANCE_MS;
+  if (!perime) return;
+  if (!mat.enCours) {
+    mat.enCours = chargerTendances()
+      .catch((e) => { mat.erreur = e.message; console.warn('Tendances', e); })
+      .finally(() => { mat.enCours = null; });
+  }
+  await mat.enCours;
+  if (mat.fenetreCalculee !== mat.fenetre && !mat.erreur) return majTendances(true);
+  renderTendances();
+}
+
+function renderTendances() {
+  const f = TENDANCES[mat.fenetre];
+  const { risques, critiques } = resumeMateriel();
+  const compteur = $('#tab-materiel-count');
+  compteur.hidden = !risques.length;
+  compteur.textContent = risques.length;
+  compteur.className = `tab-count ${critiques.length ? 'critical' : 'warning'}`;
+  compteur.title = risques.length ? `${risques.length} ressource(s) saturée(s) dans moins de ${SATURATION_ALERTE_J} jours au rythme actuel` : '';
+
+  const etat = $('#tr-etat');
+  etat.textContent = mat.erreur ? `Tendances indisponibles : ${mat.erreur}`
+    : mat.calculeA ? `Calculé à ${new Date(mat.calculeA).toLocaleTimeString('fr-FR')} sur ${f.label}, une moyenne toutes les ${duration(f.step / 60)}`
+      + (mat.stockageAge === null ? ' · stockage Docker non mesuré (timer pilat-stockage-docker)'
+        : mat.stockageAge > 900 ? ` · stockage Docker mesuré il y a ${duration(mat.stockageAge / 60)} : en retard` : '')
+      : 'Calcul…';
+  etat.className = mat.erreur || mat.stockageAge === null || mat.stockageAge > 900 ? 'muted tk-retard' : 'muted';
+  if (!mat.calculeA) return;
+
+  // Tuiles
+  const toutes = toutesTendances();
+  const premiere = toutes.filter((r) => r.jours !== null && r.niveau !== 'nodata').sort(parUrgence)[0]; // prévisions sûres seulement
+  setTile('tile-tr-premiere', premiere ? joursTexte(premiere.jours) : 'aucune',
+    premiere ? premiere.niveau : 'good',
+    premiere ? `${premiere.nom}${premiere.jours <= HORIZON_J ? `, vers le ${dateCourte(maintenant() + premiere.jours * 86400)}` : ''}`
+      : 'Rien n\'augmente : aucune saturation en vue');
+  const ligneTuile = (id, r) => {
+    if (!r) { setTile(id, '—', 'nodata', 'Pas de données'); return; }
+    const u = UNITES[r.unite];
+    setTile(id, r.parJour === null ? '—' : u.fmt(r.parJour, true), r.niveau,
+      r.etat === 'inconnu' ? 'Pas assez de mesures' : r.etat === 'stable' ? 'Stable' : r.etat === 'baisse' ? 'En baisse'
+        : `${r.pctJour === null ? '' : `${num(r.pctJour, Math.abs(r.pctJour) < 1 ? 2 : 1)} % par jour · `}plein dans ${joursTexte(r.jours)}`);
+  };
+  ligneTuile('tile-tr-disque', mat.hote.find((r) => r.cle === 'disque:/'));
+  ligneTuile('tile-tr-mem', mat.hote.find((r) => r.cle === 'mem'));
+  const hausses = toutes.filter((r) => r.etat === 'hausse');
+  setTile('tile-tr-hausse', num(hausses.length, 0), risques.length ? (critiques.length ? 'critical' : 'warning') : null,
+    risques.length ? `${risques.length} saturée(s) dans moins de ${SATURATION_ALERTE_J} j` : `ressources en hausse sur ${toutes.length} suivies`);
+
+  // Tableau des ressources de l'hôte et du stockage Docker
+  const card = $('#tr-table');
+  cardHead(card, 'Ressources suivies', `Tendance sur ${f.label} · « % / jour » : croissance rapportée à la valeur actuelle · saturation : quand la capacité serait atteinte (le disque / pour le stockage Docker) si le rythme se maintient`);
+  const table = htmlEl('table', 'data-table tr-table', null, card);
+  const tr = htmlEl('tr', null, null, htmlEl('thead', null, null, table));
+  [['Ressource'], ['Actuel'], ['Capacité', 'col-cap'], ['Croissance / jour'], ['% / jour', 'col-pct'], ['Saturation prévue'], ['Fiabilité', 'col-fiab'], [`Sur ${f.label}`, 'col-spark']]
+    .forEach(([h, cls]) => htmlEl('th', cls || null, h, tr));
+  const body = htmlEl('tbody', null, null, table);
+  let groupe = null;
+  for (const r of mat.hote) {
+    if (r.groupe !== groupe) {
+      groupe = r.groupe;
+      htmlEl('th', null, groupe, htmlEl('tr', 'tr-groupe', null, body)).colSpan = 8;
+    }
+    ligneTendance(body, r);
+  }
+  renderDetail();
+}
+
+const FIABILITE = {
+  forte: 'forte', moyenne: 'moyenne', faible: 'faible : mesures irrégulières', courte: 'historique court',
+};
+
+function ligneTendance(body, r) {
+  const u = UNITES[r.unite];
+  const row = htmlEl('tr', `tr-ligne${r.cle === mat.choix ? ' choisie' : ''}`, null, body);
+  row.tabIndex = 0;
+  row.setAttribute('aria-selected', String(r.cle === mat.choix));
+  const choisir = () => { mat.choix = r.cle; localStorage.setItem('sre-tendance-choix', r.cle); renderTendances(); };
+  row.addEventListener('click', choisir);
+  row.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); choisir(); } });
+  const nom = htmlEl('td', null, null, row);
+  htmlEl('div', 'alert-name', r.nom, nom);
+  if (r.detail) htmlEl('div', 'tk-meta', r.detail, nom);
+  const actuel = htmlEl('td', null, r.actuel === null ? '—' : u.fmt(r.actuel), row);
+  if (r.capacite && r.unite !== 'pct') htmlEl('div', 'tk-meta', `${num((r.actuel / r.capacite) * 100, 0)} %`, actuel);
+  htmlEl('td', 'col-cap', r.capacite != null ? u.fmt(r.capacite) : r.libre != null ? `${taille(r.libre)} libres` : '—', row);
+  htmlEl('td', `tr-pente ${r.etat}`, r.parJour === null ? '—' : r.etat === 'stable' ? `stable (${u.fmt(r.parJour, true)})` : u.fmt(r.parJour, true), row);
+  htmlEl('td', 'col-pct', r.pctJour === null ? '—' : `${r.pctJour > 0 ? '+' : ''}${num(r.pctJour, Math.abs(r.pctJour) < 1 ? 2 : 1)} %`, row);
+  const sat = htmlEl('td', null, null, row);
+  if (r.jours !== null) {
+    badge(sat, r.niveau, joursTexte(r.jours));
+    if (r.jours <= HORIZON_J) htmlEl('div', 'tk-meta', dateCourte(maintenant() + r.jours * 86400), sat);
+    if (r.niveau === 'nodata') htmlEl('div', 'tk-meta', 'prévision peu sûre', sat);
+  } else sat.textContent = r.etat === 'inconnu' ? 'pas assez de mesures' : r.etat === 'baisse' ? 'en baisse' : 'aucune';
+  const fiab = htmlEl('td', `col-fiab${r.fiabilite === 'faible' || r.fiabilite === 'courte' ? ' muted' : ''}`, r.fiabilite ? FIABILITE[r.fiabilite] : '—', row);
+  if (r.reg) fiab.title = `R² = ${num(r.reg.r2, 2)} · ${r.reg.n} points · ${num(r.couverture * 100, 0)} % de la fenêtre couverte`;
+  sparkline(htmlEl('td', 'col-spark', null, row), r);
+}
+
+// Mini-courbe : mesures et droite de tendance
+function sparkline(parent, r) {
+  const W = 120; const H = 28;
+  const p = r.points.filter(([, v]) => v !== null);
+  if (p.length < 2) { parent.textContent = '—'; return; }
+  const t0 = p[0][0]; const t1 = p[p.length - 1][0];
+  let lo = Math.min(...p.map(([, v]) => v)); let hi = Math.max(...p.map(([, v]) => v));
+  if (hi - lo < Math.abs(hi) * 1e-6 || hi === lo) { lo -= 1; hi += 1; }
+  const x = (t) => 2 + ((t - t0) / (t1 - t0 || 1)) * (W - 4);
+  const y = (v) => 2 + (1 - (v - lo) / (hi - lo)) * (H - 4);
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'spark', 'aria-hidden': 'true' }, parent);
+  svgEl('path', { d: p.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`).join(''), fill: 'none', stroke: cssVar('--series-1'), 'stroke-width': 1.5 }, svg);
+  if (r.reg) {
+    const f = (t) => Math.max(lo, Math.min(hi, r.reg.a + r.reg.pente * t));
+    svgEl('line', { x1: x(t0), y1: y(f(t0)), x2: x(t1), y2: y(f(t1)), stroke: cssVar('--series-2'), 'stroke-width': 1.5, 'stroke-dasharray': '3 2' }, svg);
+  }
+}
+
+// Projection de la ressource choisie : mesures de la fenêtre, droite prolongée jusqu'à la saturation
+function renderDetail() {
+  const card = $('#chart-tr-detail');
+  const toutes = toutesTendances();
+  const r = toutes.find((x) => x.cle === mat.choix) || mat.hote[0];
+  if (!r) { cardHead(card, 'Projection'); htmlEl('div', 'empty', 'Aucune ressource', card); drawn.delete(card.id); return; }
+  const f = TENDANCES[mat.fenetre];
+  const u = UNITES[r.unite];
+  const draw = () => {
+    const sub = !r.reg ? 'Pas assez de mesures pour une tendance'
+      : `Régression linéaire sur ${f.label} : ${u.fmt(r.parJour, true)} par jour`
+        + (r.pctCapJour !== null && r.capacite != null ? ` (${r.pctCapJour > 0 ? '+' : ''}${num(r.pctCapJour, 2)} % de la capacité)` : '')
+        + (r.jours !== null ? ` · ${r.capacite != null ? 'pleine' : r.unite === 'octets' && r.cle.startsWith('ct-mem') ? 'mémoire de la VM épuisée' : 'disque / plein'} dans ${joursTexte(r.jours)}` : r.etat === 'stable' ? ' · stable' : r.etat === 'baisse' ? ' · en baisse' : '')
+        + ` · fiabilité ${FIABILITE[r.fiabilite]} (R² ${num(r.reg.r2, 2)})`;
+    cardHead(card, `${r.nom} : tendance et projection`, sub);
+    const p = r.points.filter(([, v]) => v !== null);
+    if (p.length < 2) { htmlEl('div', 'empty', 'Pas de mesures sur la fenêtre', card); return; }
+    const legend = htmlEl('div', 'legend', null, card);
+    [['--series-1', 'mesures (moyenne de chaque pas)'], ['--series-2', 'tendance et projection']].forEach(([c, t]) => {
+      const it = htmlEl('span', 'legend-item', null, legend);
+      htmlEl('span', 'legend-key', null, it).style.background = cssVar(c);
+      htmlEl('span', null, t, it);
+    });
+    const box = htmlEl('div', 'chart', null, card);
+    const W = Math.max(box.clientWidth, 240);
+    const H = 240;
+    const m = { l: 58, r: 16, t: 14, b: 24 };
+    const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, height: H, role: 'img', 'aria-label': `${r.nom} : tendance et projection` }, box);
+    const now = maintenant();
+    const t0 = now - f.seconds;
+    // Horizon : jusqu'à la saturation si elle tombe dans 3 fenêtres, sinon 1 fenêtre devant
+    const tSat = r.jours !== null ? now + r.jours * 86400 : null;
+    const t1 = tSat !== null && tSat < now + 3 * f.seconds ? Math.max(now + f.seconds * 0.25, tSat + (tSat - t0) * 0.08) : now + f.seconds;
+    const droite = (t) => (r.reg ? r.reg.a + r.reg.pente * t : null);
+    const decale = r.reg && !r.lisse && r.actuel != null ? r.actuel - droite(now) : 0; // projection partant de la valeur actuelle
+    const proj = (t) => droite(t) + decale;
+    const vals = p.map(([, v]) => v);
+    if (r.reg) vals.push(proj(t1));
+    let hi = Math.max(...vals); let lo = Math.min(...vals);
+    const cap = r.capacite != null ? r.capacite : r.libre != null && r.actuel != null ? r.actuel + r.libre : null;
+    const voirCap = cap !== null && (tSat !== null && tSat <= t1 || cap <= hi * 1.6);
+    if (voirCap) hi = Math.max(hi, cap);
+    let bas = voirCap || lo < 0 ? Math.min(0, lo) : Math.max(0, lo - (hi - lo) * 0.6);
+    if (hi - bas < 1e-9) { hi += 1; bas = Math.max(0, bas - 1); }
+    const top = hi + (hi - bas) * 0.06;
+    const x = (t) => m.l + ((t - t0) / (t1 - t0)) * (W - m.l - m.r);
+    const y = (v) => m.t + (1 - (v - bas) / (top - bas)) * (H - m.t - m.b);
+    for (let i = 0; i <= 4; i++) {
+      const v = bas + ((top - bas) * i) / 4;
+      svgEl('line', { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: i === 0 ? 'baseline' : 'gridline' }, svg);
+      svgEl('text', { x: m.l - 6, y: y(v) + 4, 'text-anchor': 'end' }, svg).textContent = r.unite === 'octets' ? axeOctets(v, top, (top - bas) / 4) : u.axe(v);
+    }
+    const jours = (t1 - t0) > 3 * 86400;
+    for (let i = 0; i <= 5; i++) {
+      const t = t0 + ((t1 - t0) * i) / 5;
+      svgEl('text', { x: x(t), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === 5 ? 'end' : 'middle' }, svg).textContent = jours
+        ? new Date(t * 1000).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : timeLabel(t, true);
+    }
+    // Futur grisé, repère « maintenant »
+    svgEl('rect', { x: x(now), y: m.t, width: x(t1) - x(now), height: H - m.t - m.b, class: 'futur' }, svg);
+    svgEl('line', { x1: x(now), x2: x(now), y1: m.t, y2: H - m.b, class: 'crosshair' }, svg);
+    svgEl('text', { x: x(now) + 4, y: m.t + 10, class: 'threshold-label' }, svg).textContent = 'maintenant';
+    if (voirCap) {
+      svgEl('line', { x1: m.l, x2: W - m.r, y1: y(cap), y2: y(cap), class: 'threshold' }, svg);
+      svgEl('text', { x: m.l + 6, y: y(cap) - 5, class: 'threshold-label' }, svg).textContent = r.capacite != null
+        ? `capacité ${u.fmt(cap)}` : r.cle.startsWith('ct-mem') ? `mémoire disponible de la VM atteinte (${u.fmt(cap)})` : `disque / plein (${u.fmt(cap)})`;
+    }
+    const clamp = (v) => Math.max(bas, Math.min(top, v));
+    svgEl('path', { d: p.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(clamp(v)).toFixed(1)}`).join(''),
+      fill: 'none', stroke: cssVar('--series-1'), 'stroke-width': 2, 'stroke-linejoin': 'round' }, svg);
+    if (r.reg) {
+      const tp = p[0][0];
+      svgEl('line', { x1: x(tp), y1: y(clamp(droite(tp))), x2: x(now), y2: y(clamp(droite(now))), stroke: cssVar('--series-2'), 'stroke-width': 1.5, 'stroke-dasharray': '2 3' }, svg);
+      const fin = tSat !== null && tSat <= t1 ? tSat : t1;
+      svgEl('line', { x1: x(now), y1: y(clamp(proj(now))), x2: x(fin), y2: y(clamp(proj(fin))), stroke: cssVar('--series-2'), 'stroke-width': 2, 'stroke-dasharray': '6 4' }, svg);
+      if (tSat !== null && tSat <= t1) {
+        svgEl('circle', { cx: x(tSat), cy: y(clamp(cap ?? proj(tSat))), r: 5, fill: cssVar('--critical'), stroke: cssVar('--surface'), 'stroke-width': 2 }, svg);
+        const anchor = x(tSat) > W - 160 ? 'end' : 'start';
+        svgEl('text', { x: x(tSat) + (anchor === 'end' ? -8 : 8), y: y(clamp(cap ?? proj(tSat))) + 16, 'text-anchor': anchor, class: 'end-label' }, svg)
+          .textContent = `saturation : ${dateCourte(tSat)}`;
+      } else if (r.jours !== null) {
+        svgEl('text', { x: W - m.r - 4, y: y(clamp(proj(t1))) - 8, 'text-anchor': 'end', class: 'end-label' }, svg).textContent = `saturation dans ${joursTexte(r.jours)} →`;
+      }
+    }
+    // Infobulle : mesure la plus proche dans le passé, valeur projetée dans le futur
+    const cross = svgEl('line', { y1: m.t, y2: H - m.b, class: 'crosshair', visibility: 'hidden' }, svg);
+    const hit = svgEl('rect', { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: 'transparent' }, svg);
+    hit.addEventListener('pointermove', (ev) => {
+      const rect = svg.getBoundingClientRect();
+      const px = ((ev.clientX - rect.left) / rect.width) * W;
+      let t = t0 + ((px - m.l) / (W - m.l - m.r)) * (t1 - t0);
+      const rows = [];
+      if (t <= now) {
+        const best = p.reduce((b, q) => (Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b), p[0]);
+        t = best[0];
+        rows.push({ color: cssVar('--series-1'), value: u.fmt(best[1]), name: 'mesure' });
+        if (r.reg) rows.push({ color: cssVar('--series-2'), value: u.fmt(droite(t)), name: 'tendance' });
+      } else if (r.reg) rows.push({ color: cssVar('--series-2'), value: u.fmt(proj(t)), name: 'projection' });
+      cross.setAttribute('x1', x(t)); cross.setAttribute('x2', x(t)); cross.setAttribute('visibility', 'visible');
+      showTooltip(ev.clientX, ev.clientY, new Date(t * 1000).toLocaleString('fr-FR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }), rows);
+    });
+    hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); hideTooltip(); });
+  };
+  drawn.set(card.id, draw);
+  draw();
+}
+
+// Une seule actualisation de l'onglet à la fois (ouverture de l'onglet pendant l'actualisation de 15 s)
+let materielEnCours = null;
+function loadMateriel() {
+  if (!materielEnCours) materielEnCours = loadMaterielDirect().finally(() => { materielEnCours = null; });
+  return materielEnCours;
+}
+
+// Mesures en direct de l'hôte et des conteneurs (actualisation de 15 s, onglet ouvert)
+async function loadMaterielDirect() {
+  const tendances = majTendances().catch((e) => console.warn('Tendances', e));
+  if ($('#panel-materiel').hidden) { await tendances; return resumeMateriel(); }
+  const r = RANGES[rangeKey];
+  const W = r.window;
+  const v = await Promise.all([
+    prom('(1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100'),
+    prom('count(node_cpu_seconds_total{mode="idle"})'),
+    prom('node_load1'), prom('node_load15'),
+    prom('node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes'), prom('node_memory_MemTotal_bytes'),
+    prom('node_memory_SwapTotal_bytes - node_memory_SwapFree_bytes'), prom('node_memory_SwapTotal_bytes'),
+    prom('node_filesystem_size_bytes{mountpoint="/"} - node_filesystem_avail_bytes{mountpoint="/"}'), prom('node_filesystem_size_bytes{mountpoint="/"}'),
+    prom('max(rate(node_disk_io_time_seconds_total[2m])) * 100'),
+    prom(`sum(rate(node_network_receive_bytes_total{${RESEAU}}[2m]))`), prom(`sum(rate(node_network_transmit_bytes_total{${RESEAU}}[2m]))`),
+    prom('time() - node_boot_time_seconds'),
+    prom('sum(rate(node_vmstat_pswpin[5m]) + rate(node_vmstat_pswpout[5m]))'),
+  ]).then((rs) => rs.map(scalar));
+  const [cpu, ncpu, load1, load15, mem, memMax, swap, swapMax, disque, disqueMax, io, rx, tx, uptime, swapActivite] = v;
+  const niv = (x, a, c) => (x === null ? 'nodata' : x >= c ? 'critical' : x >= a ? 'warning' : 'good');
+  const tuile = (id, valeur, ratio, niveau, sub) => {
+    setTile(id, valeur, niveau, sub);
+    const meter = document.querySelector(`#${id} .meter`);
+    if (meter) setMeter(meter, ratio || 0, niveau === 'critical' || niveau === 'warning' ? niveau : '');
+  };
+  tuile('tile-hw-cpu', cpu === null ? '—' : `${num(cpu, 0)} %`, cpu / 100, niv(cpu, 80, 90), ncpu ? `${num(ncpu, 0)} vCPU · sur 2 min` : '—');
+  const chargeRatio = ncpu && load15 !== null ? load15 / ncpu : null;
+  tuile('tile-hw-charge', load15 === null ? '—' : num(load15, 2), chargeRatio, niv(chargeRatio, 0.8, 1.5),
+    load15 === null ? '—' : `${num((chargeRatio || 0) * 100, 0)} % des ${num(ncpu, 0)} vCPU · 1 min : ${num(load1, 2)}`);
+  tuile('tile-hw-mem', mem === null ? '—' : `${num((mem / memMax) * 100, 0)} %`, mem / memMax, niv(mem / memMax * 100, 80, 90),
+    `${taille(mem)} sur ${taille(memMax)}, hors cache`);
+  tuile('tile-hw-swap', swapMax ? `${num((swap / swapMax) * 100, 0)} %` : '—', swapMax ? swap / swapMax : 0,
+    swapMax ? (swapActivite > 100 ? 'warning' : niv(swap / swapMax * 100, 50, 80)) : 'nodata',
+    swapMax ? `${taille(swap)} sur ${taille(swapMax)}${swapActivite > 100 ? ' · la VM swappe' : ''}` : 'Pas de swap');
+  tuile('tile-hw-disque', disque === null ? '—' : `${num((disque / disqueMax) * 100, 0)} %`, disque / disqueMax, niv(disque / disqueMax * 100, 80, 85),
+    `${taille(disque)} sur ${taille(disqueMax)} · ${taille(disqueMax - disque)} libres`);
+  tuile('tile-hw-io', io === null ? '—' : `${num(io, 0)} %`, io / 100, niv(io, 70, 90), 'temps où le disque travaille');
+  setTile('tile-hw-reseau', rx === null ? '—' : debit(rx + tx), null, `reçu ${debit(rx)} · émis ${debit(tx)}`);
+  setTile('tile-hw-uptime', uptime === null ? '—' : depuisTexte(uptime), null,
+    uptime === null ? '—' : `depuis le ${new Date((maintenant() - uptime) * 1000).toLocaleString('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}`);
+
+  // Graphiques de la période
+  const [cpuModes, memS, cacheS, ioS, netS, pression, ctMem, ctCpu] = await Promise.all([
+    promRange(`sum by (mode) (rate(node_cpu_seconds_total{mode=~"user|system|iowait"}[${W}])) / scalar(count(node_cpu_seconds_total{mode="idle"})) * 100`),
+    promRange('node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes'),
+    promRange('node_memory_Cached_bytes + node_memory_Buffers_bytes'),
+    Promise.all([promRange(`sum(rate(node_disk_read_bytes_total[${W}]))`), promRange(`sum(rate(node_disk_written_bytes_total[${W}]))`)]),
+    Promise.all([promRange(`sum(rate(node_network_receive_bytes_total{${RESEAU}}[${W}]))`), promRange(`sum(rate(node_network_transmit_bytes_total{${RESEAU}}[${W}]))`)]),
+    Promise.all(['cpu_waiting', 'memory_waiting', 'io_waiting'].map((k) => promRange(`rate(node_pressure_${k}_seconds_total[${W}]) * 100`))),
+    promRange(`sum by (name) (container_memory_working_set_bytes{name!=""})`),
+    promRange(`sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[${W}])) * 100`),
+  ]);
+  const mode = (k) => pointsDe(cpuModes, 'mode', k);
+  lineChart($('#chart-hw-cpu'), {
+    title: 'CPU de la VM', sub: 'En % de la capacité des vCPU · attente E/S : CPU inoccupé faute de disque',
+    series: [
+      { name: 'utilisateur', color: '--series-1', points: mode('user') },
+      { name: 'système', color: '--series-2', points: mode('system') },
+      { name: 'attente E/S', color: '--series-3', points: mode('iowait') },
+    ],
+    fmt: (x) => `${num(x, 1)} %`, yMax: 10,
+  });
+  lineChart($('#chart-hw-mem'), {
+    title: 'Mémoire de la VM', sub: 'Utilisée par les programmes, et cache disque (libéré à la demande)',
+    series: [
+      { name: 'utilisée', color: '--series-1', points: memS[0] ? memS[0].points : [] },
+      { name: 'cache et tampons', color: '--series-2', points: cacheS[0] ? cacheS[0].points : [] },
+    ],
+    fmt: taille, axisFmt: taille,
+    threshold: memMax ? { value: memMax, label: `capacité ${taille(memMax)}` } : undefined,
+  });
+  lineChart($('#chart-hw-io'), {
+    title: 'Débit du disque', sub: 'Lecture et écriture, tous disques',
+    series: [
+      { name: 'lecture', color: '--series-1', points: ioS[0][0] ? ioS[0][0].points : [] },
+      { name: 'écriture', color: '--series-2', points: ioS[1][0] ? ioS[1][0].points : [] },
+    ],
+    fmt: debit, axisFmt: taille,
+  });
+  lineChart($('#chart-hw-reseau'), {
+    title: 'Réseau de la VM', sub: 'Interfaces physiques, hors réseau interne de Docker',
+    series: [
+      { name: 'reçu', color: '--series-1', points: netS[0][0] ? netS[0][0].points : [] },
+      { name: 'émis', color: '--series-2', points: netS[1][0] ? netS[1][0].points : [] },
+    ],
+    fmt: debit, axisFmt: taille,
+  });
+  lineChart($('#chart-hw-pression'), {
+    title: 'Saturation (pression)', sub: 'Part du temps où des tâches attendent le CPU, la mémoire ou le disque (PSI du noyau) · durablement au-dessus de 10 %, la ressource manque',
+    series: [
+      { name: 'CPU', color: '--series-1', points: pression[0][0] ? pression[0][0].points : [] },
+      { name: 'mémoire', color: '--series-2', points: pression[1][0] ? pression[1][0].points : [] },
+      { name: 'disque', color: '--series-3', points: pression[2][0] ? pression[2][0].points : [] },
+    ],
+    fmt: (x) => `${num(x, 1)} %`, yMax: 5, height: 170,
+    threshold: { value: 10, label: 'manque de ressource' },
+  });
+  lineChart($('#chart-ct-mem'), {
+    title: 'Mémoire des conteneurs', sub: 'Les trois plus gros consommateurs, hors cache',
+    series: top3(ctMem).map((s, i) => ({ name: NOMS[s.metric.name] || s.metric.name, color: `--series-${i + 1}`, points: s.points })),
+    fmt: taille, axisFmt: taille,
+  });
+  lineChart($('#chart-ct-cpu'), {
+    title: 'CPU des conteneurs', sub: 'Les trois plus gros consommateurs, en % d\'un vCPU',
+    series: top3(ctCpu).map((s, i) => ({ name: NOMS[s.metric.name] || s.metric.name, color: `--series-${i + 1}`, points: s.points })),
+    fmt: (x) => `${num(x, x < 10 ? 1 : 0)} %`,
+  });
+
+  // Conteneurs : mesures de la période et tendances
+  const [ctCpuMoy, ctNet, ctIo, ctDebut, ctOom] = await Promise.all([
+    prom(`sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[${r.seconds}s])) * 100`),
+    prom(`sum by (name) (rate(container_network_receive_bytes_total{name!=""}[${r.seconds}s]) + rate(container_network_transmit_bytes_total{name!=""}[${r.seconds}s]))`),
+    prom(`sum by (name) (rate(container_fs_reads_bytes_total{name!=""}[${r.seconds}s]) + rate(container_fs_writes_bytes_total{name!=""}[${r.seconds}s]))`),
+    prom('max by (name) (container_start_time_seconds{name!=""})'),
+    prom(`sum by (name) (increase(container_oom_events_total{name!=""}[${r.seconds}s]))`),
+  ]);
+  mat.direct = { cpu: parNom(ctCpuMoy, 'name'), net: parNom(ctNet, 'name'), io: parNom(ctIo, 'name'), debut: parNom(ctDebut, 'name'), oom: parNom(ctOom, 'name') };
+  await tendances;
+  renderConteneursMateriel();
+  return resumeMateriel();
+}
+
+function renderConteneursMateriel() {
+  const card = $('#ct-table');
+  const d = mat.direct;
+  if (!d) return;
+  const f = TENDANCES[mat.fenetre];
+  const periode = rangeKey === '7d' ? '7 jours' : rangeKey;
+  card.replaceChildren();
+  const noms = [...new Set([...Object.keys(d.cpu), ...Object.keys(mat.conteneurs)])];
+  const ct = (c) => mat.conteneurs[c] || {};
+  // Prévisions sûres seulement : une prévision peu sûre (peu d'historique) ne remonte pas en tête
+  const sur = (r) => (r && r.niveau !== 'nodata' ? r.jours ?? Infinity : Infinity);
+  const urgence = (c) => Math.min(sur(ct(c).mem), sur(ct(c).disque));
+  noms.sort((a, b) => (urgence(a) - urgence(b)) || ((ct(b).mem?.actuel || 0) - (ct(a).mem?.actuel || 0)));
+  const table = htmlEl('table', 'data-table tr-table ct-table', null, card);
+  const tr = htmlEl('tr', null, null, htmlEl('thead', null, null, table));
+  [['Conteneur'], [`CPU (${periode})`, 'col-cpu'], ['Mémoire'], [`Mémoire / jour (${f.label})`], ['Disque'], [`Disque / jour (${f.label})`],
+    ['Saturation prévue'], [`Réseau (${periode})`, 'col-net'], [`E/S disque (${periode})`, 'col-io'], ['Démarré depuis', 'col-age']]
+    .forEach(([h, cls]) => htmlEl('th', cls || null, h, tr));
+  const body = htmlEl('tbody', null, null, table);
+  const t = maintenant();
+  for (const c of noms) {
+    const { mem, disque } = ct(c);
+    const row = htmlEl('tr', null, null, body);
+    const nom = htmlEl('td', null, null, row);
+    htmlEl('div', 'alert-name', NOMS[c] || c, nom);
+    htmlEl('div', 'tk-meta', c, nom);
+    if (d.oom[c] > 0) htmlEl('span', 'alert-tag warning', `${num(d.oom[c], 0)} OOM sur la période`, nom.firstChild);
+    htmlEl('td', 'col-cpu', d.cpu[c] === undefined ? '—' : `${num(d.cpu[c], d.cpu[c] < 10 ? 1 : 0)} %`, row);
+    for (const r of [mem, disque]) {
+      htmlEl('td', null, r && r.actuel !== null ? taille(r.actuel) : '—', row);
+      const pente = htmlEl('td', `tr-pente ${r ? r.etat : ''}`, null, row);
+      if (!r || r.parJour === null) { pente.textContent = '—'; continue; }
+      const a = htmlEl('button', 'lien-tendance', r.etat === 'stable' ? 'stable' : taille(r.parJour, true), pente);
+      a.type = 'button';
+      a.title = `${r.nom} : voir la projection (R² ${num(r.reg.r2, 2)})`;
+      a.addEventListener('click', () => {
+        mat.choix = r.cle; localStorage.setItem('sre-tendance-choix', r.cle); renderTendances();
+        $('#chart-tr-detail').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+    const sat = htmlEl('td', null, null, row);
+    const pire = [mem, disque].filter((r) => r && r.jours !== null).sort(parUrgence)[0];
+    if (pire) {
+      badge(sat, pire.niveau, joursTexte(pire.jours));
+      htmlEl('div', 'tk-meta', (pire === mem ? 'mémoire de la VM' : 'disque /') + (pire.niveau === 'nodata' ? ' · peu sûr' : ''), sat);
+    } else sat.textContent = 'aucune';
+    htmlEl('td', 'col-net', debit(d.net[c] ?? null), row);
+    htmlEl('td', 'col-io', debit(d.io[c] ?? null), row);
+    htmlEl('td', 'col-age', d.debut[c] ? depuisTexte(t - d.debut[c]) : '—', row);
+  }
+}
+
+function marquerTendance() {
+  document.querySelectorAll('[data-tendance]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.tendance === mat.fenetre)));
+}
+
+function initMateriel() {
+  document.querySelectorAll('[data-tendance]').forEach((b) => b.addEventListener('click', async () => {
+    if (mat.fenetre === b.dataset.tendance) return;
+    mat.fenetre = b.dataset.tendance;
+    localStorage.setItem('sre-tendance', mat.fenetre);
+    marquerTendance();
+    $('#tr-etat').textContent = 'Calcul…';
+    await majTendances(true);
+    renderConteneursMateriel();
+  }));
+  marquerTendance();
+}
+
 // --- Onglets ------------------------------------------------------------------------------
-const ONGLETS = ['vue', 'alertes', 'tickets'];
+const ONGLETS = ['vue', 'alertes', 'materiel', 'tickets'];
 
 function selectTab(nom, focus) {
   if (!ONGLETS.includes(nom)) nom = 'vue';
@@ -1341,6 +1992,7 @@ function selectTab(nom, focus) {
   requestAnimationFrame(redrawAll);
   if (nom === 'alertes') pollAlertes();
   if (nom === 'tickets') pollTickets();
+  if (nom === 'materiel') loadMateriel().catch((e) => showError($('#chart-hw-cpu'), 'CPU de la VM', e));
 }
 
 function initTabs() {
@@ -1406,7 +2058,7 @@ async function loadFraicheur() {
   return { etat, age };
 }
 
-function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur }) {
+function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur, materiel }) {
   let level = 'good';
   let label = `Infrastructure opérationnelle : les 20 conteneurs répondent en moins de ${seuilTexte()}`;
   const critical = alerts.filter((a) => a.labels.severity === 'critical').length;
@@ -1424,6 +2076,11 @@ function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur }) {
   } else if (categories.sousObjectif > 0) {
     level = 'warning';
     label = `${categories.sousObjectif} catégorie(s) sous l'objectif de 30 jours`;
+  } else if (materiel && materiel.critiques.length) {
+    // Prévision de saturation à moins de 7 jours (onglet Matériel)
+    const r = materiel.critiques[0];
+    level = 'warning';
+    label = `${r.nom} : saturation prévue dans ${joursTexte(r.jours)}`;
   } else if (alerts.length > 0) {
     level = 'warning';
     label = `${alerts.length} alerte(s) à surveiller`;
@@ -1466,18 +2123,20 @@ async function refresh() {
     $('#fraicheur').textContent = 'Prometheus injoignable';
     return { etat: 'perdu', age: null };
   });
-  const [categories, infra, chaos] = await Promise.all([
+  const [categories, infra, chaos, , , materiel] = await Promise.all([
     safe(loadCategories(), $('#categories'), 'SLO par catégorie'),
     safe(loadInfraSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
     safe(loadChaos(), null),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),
     safe(loadAlertesHistorique(), $('#chart-alerts'), 'Alertes déclenchées dans le temps'),
+    safe(loadMateriel(), $('#chart-hw-cpu'), 'CPU de la VM'),
   ]);
   dernierEtat = {
     categories: categories || { down: 0, sousObjectif: 0 },
     infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0, lents: 0 },
     chaos: !!chaos,
     fraicheur,
+    materiel,
   };
   majStatutGlobal();
   $('#last-refresh').textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}`;
@@ -1500,6 +2159,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer
 setHostLinks();
 initLogs();
 initTickets();
+initMateriel();
 initTabs();
 selectRange(rangeKey);
 pollAlertes();

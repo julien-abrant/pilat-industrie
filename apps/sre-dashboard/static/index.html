@@ -32,6 +32,7 @@
   <div class="tabs" role="tablist" aria-label="Pages du tableau de bord">
     <button type="button" role="tab" id="tab-vue" data-tab="vue" aria-controls="panel-vue">Vue d'ensemble</button>
     <button type="button" role="tab" id="tab-alertes" data-tab="alertes" aria-controls="panel-alertes">Alertes <span id="tab-alertes-count" class="tab-count" hidden></span></button>
+    <button type="button" role="tab" id="tab-materiel" data-tab="materiel" aria-controls="panel-materiel">Matériel <span id="tab-materiel-count" class="tab-count" hidden></span></button>
     <button type="button" role="tab" id="tab-tickets" data-tab="tickets" aria-controls="panel-tickets">Tickets GLPI <span id="tab-tickets-count" class="tab-count neutral" hidden></span></button>
   </div>
 
@@ -96,7 +97,7 @@
     <section class="section" aria-labelledby="infra-title">
       <div class="section-head">
         <h2 id="infra-title">Infrastructure SRV-PILAT</h2>
-        <p class="muted">VM Debian 12 · 4 vCPU · 8 Go</p>
+        <p class="muted">VM Debian 12 · 4 vCPU · 8 Go · <a href="#materiel">détail, tendances et prévisions dans l'onglet Matériel</a></p>
       </div>
       <div class="grid-3">
         <article class="card tile" id="tile-cpu"><h3>CPU</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div></article>
@@ -152,6 +153,70 @@
     </section>
    </div>
 
+   <!-- Onglet Matériel : serveur hôte et conteneurs (15 s), tendances et prévisions (5 min) -->
+   <div id="panel-materiel" role="tabpanel" aria-labelledby="tab-materiel" hidden>
+    <section class="section" aria-labelledby="hw-title">
+      <div class="section-head">
+        <h2 id="hw-title">Serveur hôte SRV-PILAT</h2>
+        <p class="muted">La VM Debian 12 qui héberge les 20 conteneurs · node-exporter, actualisé toutes les 15 s · les graphiques suivent la période choisie · <a href="http://srv-pilat.mshome.net:3000/" data-host-link="3000:/">détail dans Grafana</a></p>
+      </div>
+      <div class="hw-tiles">
+        <article class="card tile" id="tile-hw-cpu"><h3>CPU</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-charge"><h3>Charge 15 min</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-mem"><h3>Mémoire</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-swap"><h3>Swap</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-disque"><h3>Disque /</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-io"><h3>Occupation disque</h3><div class="tile-value">—</div><div class="meter small"><div class="meter-fill"></div></div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-reseau"><h3>Réseau</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-hw-uptime"><h3>Démarrée depuis</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+      </div>
+      <div class="grid-2">
+        <article class="card chart-card" id="chart-hw-cpu"></article>
+        <article class="card chart-card" id="chart-hw-mem"></article>
+        <article class="card chart-card" id="chart-hw-io"></article>
+        <article class="card chart-card" id="chart-hw-reseau"></article>
+        <article class="card chart-card wide" id="chart-hw-pression"></article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="tr-title">
+      <div class="section-head">
+        <h2 id="tr-title">Tendances et prévisions de saturation</h2>
+        <p class="muted">Régression linéaire sur la fenêtre choisie : croissance par jour, et date à laquelle la ressource serait pleine si le rythme se maintient · recalculé toutes les 5 min · cliquez sur une ligne pour voir sa projection</p>
+      </div>
+      <div class="tr-controls">
+        <div class="segmented" role="radiogroup" aria-label="Fenêtre de calcul des tendances">
+          <button type="button" role="radio" data-tendance="24h">Tendance sur 24 h</button>
+          <button type="button" role="radio" data-tendance="7d">7 jours</button>
+          <button type="button" role="radio" data-tendance="30d">30 jours</button>
+        </div>
+        <span id="tr-etat" class="muted" role="status">—</span>
+      </div>
+      <div class="tr-tiles">
+        <article class="card tile" id="tile-tr-premiere"><h3>Première saturation prévue</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tr-disque"><h3>Disque / par jour</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tr-mem"><h3>Mémoire par jour</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-tr-hausse"><h3>En croissance</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+      </div>
+      <div class="grid-2">
+        <article class="card wide" id="tr-table"></article>
+        <article class="card chart-card wide" id="chart-tr-detail"></article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="ct-title">
+      <div class="section-head">
+        <h2 id="ct-title">Conteneurs</h2>
+        <p class="muted">cAdvisor (CPU, mémoire, réseau, E/S) et mesure du stockage Docker toutes les 5 min (volumes, journaux, couche inscriptible) · CPU, réseau et E/S en moyenne sur la période · tendances sur la fenêtre choisie plus haut · les conteneurs les plus proches d'une saturation en premier</p>
+      </div>
+      <article class="card" id="ct-table"></article>
+      <div class="grid-2">
+        <article class="card chart-card" id="chart-ct-mem"></article>
+        <article class="card chart-card" id="chart-ct-cpu"></article>
+      </div>
+    </section>
+   </div>
+
    <!-- Onglet Tickets GLPI : interrogé toutes les 30 s, en lecture seule -->
    <div id="panel-tickets" role="tabpanel" aria-labelledby="tab-tickets" hidden>
     <section class="section" aria-labelledby="tickets-title">
@@ -188,7 +253,7 @@
   </div>
 
   <footer class="wrap footer">
-    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager (toutes les 2 s), Loki, demo-flask, Toxiproxy, GLPI (toutes les 30 s) · lecture seule ·
+    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s ; node-exporter, cAdvisor), Alertmanager (toutes les 2 s), Loki, demo-flask, Toxiproxy, GLPI (toutes les 30 s) · lecture seule ·
     documentation : <code>docs/sre-dashboard.md</code>
   </footer>
 

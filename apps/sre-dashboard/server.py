@@ -1,4 +1,4 @@
-"""Tableau de bord SRE de SRV-PILAT : SLO global et par catégorie, conteneurs, logs, VM, alertes, tickets GLPI.
+"""Tableau de bord SRE de SRV-PILAT : SLO global et par catégorie, conteneurs, logs, VM, alertes, matériel, tickets GLPI.
 
 Sert l'interface (static/) et relaie en lecture seule les API dont elle a besoin,
 pour que le navigateur n'ait qu'une seule origine à joindre :

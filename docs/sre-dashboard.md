@@ -2,7 +2,7 @@
 
 # SRV-PILAT — Tableau de bord SRE
 
-Le tableau de bord SRE est l'interface maison de SRV-PILAT. En deux onglets, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Un troisième onglet liste vos tickets GLPI. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
+Le tableau de bord SRE est l'interface maison de SRV-PILAT. En deux onglets, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Un troisième, **Matériel**, surveille le serveur hôte et les conteneurs et prévoit quand une ressource sera pleine ; un quatrième liste vos tickets GLPI. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
 
 Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**. Ses chiffres de SLO sont recalculés toutes les 15 s : voir [Fiabilité des chiffres](#fiabilité-des-chiffres).
 
@@ -26,6 +26,7 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | SLO par catégorie | Quelle partie de l'infrastructure est en défaut ? Quel conteneur, et que disent ses logs ? | SLO par catégorie ([SLO](slo.md#les-slo-par-catégorie)), sondes Blackbox, cAdvisor, logs Loki |
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
 | Onglet Alertes | Quelles alertes sont déclenchées ou sur le point de l'être ? Lesquelles sont silencées ? Quand se sont-elles déclenchées ? | Alertmanager, règles Prometheus (toutes les 2 s), série `ALERTS` |
+| Onglet Matériel | Le serveur hôte et les conteneurs ont-ils de la marge ? Qu'est-ce qui augmente, de combien par jour, et quand ce sera plein ? | node-exporter, cAdvisor, mesure du stockage Docker ; tendances sur 24 h, 7 ou 30 jours |
 | Onglet Tickets GLPI | Quels tickets m'attendent ? Lesquels sont nouveaux, urgents ou en retard ? | API REST de GLPI (toutes les 30 s) |
 
 En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 15 secondes, au rythme du calcul du SLO. À droite des boutons de période, la **fraîcheur** dit de quand datent les chiffres ([détail](#fiabilité-des-chiffres)). En haut à droite, des liens mènent au portail, à Grafana et au site.
@@ -108,7 +109,7 @@ Sur un écran étroit, les colonnes Dispo. période et Latence disparaissent d'a
 
 ### Onglet Alertes
 
-La page a trois onglets : **Vue d'ensemble** (tout ce qui précède), **Alertes** et **[Tickets GLPI](#onglet-tickets-glpi)**. L'onglet Alertes s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#alertes>. Son libellé porte le nombre d'alertes déclenchées, en rouge s'il y en a une critique, quel que soit l'onglet affiché.
+La page a quatre onglets : **Vue d'ensemble** (tout ce qui précède), **Alertes**, **[Matériel](#onglet-matériel)** et **[Tickets GLPI](#onglet-tickets-glpi)**. L'onglet Alertes s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#alertes>. Son libellé porte le nombre d'alertes déclenchées, en rouge s'il y en a une critique, quel que soit l'onglet affiché.
 
 Il est **interrogé toutes les 2 s**, indépendamment de l'actualisation à 15 s du reste de la page : trois petites réponses JSON, sans calcul pour Prometheus. Une alerte y apparaît :
 
@@ -129,6 +130,57 @@ Le mail vers Mailpit part ensuite, après le `group_wait` d'Alertmanager (30 s) 
 La tuile **Fraîcheur** donne l'âge de la plus ancienne des réponses d'Alertmanager et de Prometheus : verte en temps normal (0 à 2 s), jaune si une source ne répond pas ou au-delà de 10 s, rouge au-delà de 30 s. Une source qui ne répond pas en 3 s est abandonnée jusqu'à l'interrogation suivante, pour ne pas bloquer les autres.
 
 La pastille d'état en haut de page se met à jour au même rythme : une alerte critique la passe au rouge en 2 s, sans attendre l'actualisation à 15 s. Quand l'onglet du navigateur est en arrière-plan, l'interrogation s'arrête ; elle reprend dès qu'il redevient visible.
+
+### Onglet Matériel
+
+Les performances du serveur hôte (la VM SRV-PILAT, qui fait tourner Docker) et des conteneurs, puis leurs **tendances** : ce qui augmente, de combien par jour, et dans combien de temps ce sera plein si le rythme se maintient. L'onglet s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#materiel> ; la section Infrastructure de la vue d'ensemble y mène. Son libellé porte le nombre de ressources qui seraient pleines dans moins de 30 jours, en rouge si l'une l'est dans moins de 7 jours, quel que soit l'onglet affiché.
+
+**Serveur hôte**, actualisé toutes les 15 s tant que l'onglet est ouvert :
+
+| Tuile | Contenu |
+| --- | --- |
+| CPU | Part occupée des vCPU sur 2 min. Jaune à 80 %, rouge à 90 % |
+| Charge 15 min | Nombre moyen de tâches prêtes à tourner, et sa part du nombre de vCPU. Au-dessus de 100 %, des tâches attendent le CPU |
+| Mémoire | Mémoire utilisée hors cache disque, sur la capacité de la VM |
+| Swap | Swap utilisé ; « la VM swappe » si des pages y entrent ou en sortent en ce moment |
+| Disque / | Place occupée, et ce qu'il reste. Jaune à 80 %, rouge à 85 % (l'alerte `DisquePresquePlein` se déclenche à 85 %) |
+| Occupation disque | Part du temps où le disque travaille. Proche de 100 %, il devient le goulot |
+| Réseau | Débit reçu et émis sur les interfaces de la VM, hors réseau interne de Docker |
+| Démarrée depuis | Dernier démarrage de la VM |
+
+Graphiques de la période : CPU par mode (utilisateur, système, attente E/S), mémoire (utilisée, et cache libérable, avec la capacité), débit du disque, réseau, et **saturation** : la part du temps où des tâches attendent le CPU, la mémoire ou le disque (PSI du noyau). Durablement au-dessus de 10 %, la ressource manque, même si son taux d'occupation semble raisonnable.
+
+**Tendances et prévisions de saturation**, recalculées toutes les 5 min, onglet ouvert ou non :
+
+- La fenêtre de calcul se choisit à part : **24 h**, **7 jours** (par défaut) ou **30 jours**. Une fenêtre courte réagit vite mais se laisse tromper par un pic ; une longue lisse les variations quotidiennes.
+- Pour chaque ressource, la page fait une **régression linéaire** (moindres carrés) sur les moyennes de chaque pas de la fenêtre (une par 10 min sur 24 h, par heure sur 7 jours, par 4 h sur 30 jours). La pente donne la **croissance par jour**, en valeur et en **% par jour** (rapportée à la valeur actuelle : « le stockage augmente de 0,3 % par jour »).
+- **Saturation prévue** : place restante divisée par la croissance par jour, avec la date. Pour une ressource qui a sa propre capacité (disque, inodes, mémoire, swap, CPU), c'est quand elle serait pleine. Le stockage Docker n'en a pas : c'est quand il aurait rempli le disque / à lui seul ; la mémoire d'un conteneur, quand elle aurait épuisé la mémoire disponible de la VM. Au-delà de 5 ans, « plus de 5 ans ».
+- **Stable** : moins de 0,5 % de la capacité en 30 jours. **En baisse** : aucune saturation en vue.
+- **Fiabilité** : forte (R² d'au moins 0,8, la droite suit bien les mesures), moyenne (0,5), faible (mesures irrégulières), ou historique court (moins de la moitié de la fenêtre mesurée). La mesure exacte (R², nombre de points, part de la fenêtre) s'affiche au survol.
+- **Couleurs** : rouge sous 7 jours, jaune sous 30, vert sinon. Une prévision **peu sûre** reste affichée mais en gris, et ne compte ni dans le libellé de l'onglet ni dans l'état général : moins de 6 points ou de 10 % de la fenêtre (après un redémarrage, typiquement), ou mesure bruitée (CPU, mémoire) très irrégulière. Une prévision rouge de fiabilité faible ou courte est ramenée au jaune.
+
+| Zone | Contenu |
+| --- | --- |
+| Première saturation prévue | La ressource qui serait pleine le plus tôt, parmi les prévisions sûres |
+| Disque / par jour, Mémoire par jour | La croissance des deux ressources qui font tomber un serveur, avec le % par jour et l'échéance |
+| En croissance | Nombre de ressources en hausse, et combien seraient pleines dans moins de 30 jours |
+| Ressources suivies | Serveur hôte : chaque système de fichiers, inodes de /, mémoire, swap, CPU. Stockage Docker : volumes, journaux des conteneurs, couches inscriptibles, `/var/lib/containerd` (images), `/var/lib/docker`. Pour chacune : valeur actuelle, capacité, croissance par jour, % par jour, saturation prévue, fiabilité, mini-courbe des mesures (cuivre) et de la droite (bleu pointillé) |
+| Projection | Cliquez sur une ligne (ou sur une croissance du tableau des conteneurs) : les mesures de la fenêtre, la droite prolongée dans le futur (zone grisée) jusqu'à la saturation si elle tombe dans les trois fenêtres à venir, la ligne de capacité et la date de saturation. Pour le stockage, la projection part de la valeur actuelle ; pour le CPU et la mémoire, bruités, de la droite |
+
+**Conteneurs** : un tableau des 20 conteneurs, les plus proches d'une saturation (sûre) en premier, puis par mémoire. Colonnes : CPU moyen sur la période (en % d'un vCPU), mémoire et sa croissance par jour, disque (volumes, journaux et couche inscriptible) et sa croissance par jour, saturation prévue (mémoire de la VM ou disque /), réseau et E/S disque moyens sur la période, durée depuis le démarrage. Une étiquette signale les arrêts pour manque de mémoire (OOM) de la période. Dessous, la mémoire et le CPU des trois plus gros consommateurs sur la période.
+
+**D'où vient le stockage Docker.** Avec le stockage containerd de Docker 29, cAdvisor ne donne pas la place occupée par chaque conteneur. Le script [`apps/node-exporter/stockage-docker.sh`](../apps/node-exporter/stockage-docker.sh) la mesure (`du`, `docker inspect --size`) toutes les 5 min, lancé en root par le timer systemd `pilat-stockage-docker` que [`provision/deploy-apps.sh`](../provision/deploy-apps.sh) installe. Il écrit `/var/lib/pilat/textfile/stockage-docker.prom`, que node-exporter publie (collecteur textfile) : séries `pilat_stockage_bytes{type, nom, conteneur}` (`type` : `volume`, `logs`, `couche`, `dossier`) et `pilat_stockage_collecte_timestamp_seconds`. L'état des tendances signale une mesure absente ou de plus de 15 min, comme l'alerte `StockageDockerNonMesure`. Ces séries ne font pas partie de l'[historique simulé](#historique-simulé) : leurs tendances commencent au déploiement.
+
+**Alertes de prévision**, dans [`alerts.yml`](../apps/prometheus/rules/alerts.yml), avec `predict_linear` de Prometheus : elles préviennent par mail même quand personne ne regarde la page.
+
+| Alerte | Gravité | Condition |
+| --- | --- | --- |
+| `DisqueSaturationPrevue` | warning | Au rythme des 7 derniers jours, / plein dans moins de 7 jours (pendant 1 h) |
+| `DisqueSaturationImminente` | critical | Au rythme des 6 dernières heures, / plein dans moins de 24 h (pendant 30 min) |
+| `MemoireSaturationPrevue` | warning | Au rythme des dernières 24 h, mémoire épuisée dans moins de 3 jours, et déjà moins de 50 % disponible (pendant 1 h) |
+| `StockageDockerNonMesure` | warning | Pas de mesure du stockage Docker depuis 15 min (pendant 15 min) |
+
+La pastille d'état passe au jaune quand une prévision sûre annonce une saturation dans moins de 7 jours.
 
 ### Onglet Tickets GLPI
 
@@ -228,13 +280,14 @@ Il est lui-même supervisé :
 
 Recettes courantes, toutes dans `app.js` :
 
-- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlertesHistorique`, `loadChaos`) ; l'onglet Alertes passe par `pollAlertes` (rythme `ALERTES_MS`, 2 s) et `renderAlertes` ; l'onglet Tickets GLPI par `pollTickets` (rythme `TICKETS_MS`, 30 s) et `renderTickets` ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
+- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlertesHistorique`, `loadChaos`) ; l'onglet Alertes passe par `pollAlertes` (rythme `ALERTES_MS`, 2 s) et `renderAlertes` ; l'onglet Matériel par `loadMateriel` (serveur hôte et conteneurs, 15 s), `chargerTendances` (requêtes des tendances, toutes les `TENDANCE_MS`, 5 min), `analyser` (régression, saturation, fiabilité) et `renderTendances` ; l'onglet Tickets GLPI par `pollTickets` (rythme `TICKETS_MS`, 30 s) et `renderTickets` ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart-card" id="chart-x"></article>` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
 - **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).
 - **Changer l'objectif** : `SLO_TARGET` (affichage) doit suivre `slo_tr:objectif` dans [`slo-temps-reel.yml`](../apps/prometheus/rules/slo-temps-reel.yml) et `slo:infra:objectif` dans [`slo-infra.yml`](../apps/prometheus/rules/slo-infra.yml) (alertes, Grafana).
 - **Seuil de latence** : la page lit `slo_tr:latence_seuil:secondes` (variable `latenceSeuil`, 1 s par défaut) ; il se change dans les règles, à tous les endroits listés dans [Modifier le SLO](slo.md#modifier-le-slo).
-- **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %).
+- **Seuils de couleur** : `BURN_ALERT` (14,4) et la fonction `burnLevel` pour le burn rate, `level` dans `loadInfra` pour les jauges (80 % et 90 %). Prévisions de saturation : `SATURATION_CRITIQUE_J` (7 jours) et `SATURATION_ALERTE_J` (30 jours), à garder alignés sur les alertes `DisqueSaturationPrevue`.
+- **Suivre une ressource de plus dans les tendances** : ajoutez sa requête instantanée et sa requête de plage dans `chargerTendances`, puis une ligne `{ cle, groupe, nom, unite, actuel, capacite (ou libre), points }` à la liste ; `analyser` fait le reste.
 
 Les fichiers sont montés : après une modification, redéployez (voir [Exploitation](architecture.md#exploitation)), puis rechargez la page. Seule une modification de `server.py` demande de redémarrer le conteneur : `docker restart sre-dashboard` dans la VM.
 
@@ -313,4 +366,6 @@ Les quelques minutes entre la capture et le redémarrage n'ont aucune donnée. L
 | Onglet Tickets : « ERROR_API_DISABLED » ou « ERROR_NOT_ALLOWED_IP » | API GLPI non activée, ou client d'API absent (GLPI réinstallé à la main, réseau recréé) | Relancez le script : `tf apply -replace=terraform_data.glpi_admin` dans la VM ; dans GLPI, Configuration > Générale > API |
 | Onglet Tickets : « ERROR_GLPI_LOGIN » | Mot de passe du compte changé dans GLPI, plus le même que `admin_password` | Remettez-le, ou relancez le script comme ci-dessus |
 | Onglet Tickets vide alors que GLPI a des tickets | Filtre « Mes tickets » : le compte admin n'est ni demandeur ni technicien | Choisissez « Tous les tickets » ; `curl -s "localhost:8090/api/glpi/tickets?portee=tous"` dans la VM |
+| Onglet Matériel : « stockage Docker non mesuré » | Timer `pilat-stockage-docker` arrêté, ou node-exporter sans le collecteur textfile | `systemctl status pilat-stockage-docker.timer`, `journalctl -u pilat-stockage-docker` ; `cat /var/lib/pilat/textfile/stockage-docker.prom` ; `curl -s localhost:9100/metrics | grep pilat_stockage` dans la VM |
+| Onglet Matériel : prévisions grises « peu sûres » partout | Peu d'historique : conteneurs redémarrés, ou VM neuve | Normal : elles se fiabilisent à mesure que la fenêtre se remplit ; prenez la fenêtre de 24 h en attendant |
 | Le bandeau orange ne disparaît pas | Mode panne ou toxique encore actif | `curl -s localhost:5000/chaos`, `toxi list` ; `toxi reset` pour tout retirer |
