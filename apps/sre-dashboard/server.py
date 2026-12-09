@@ -5,7 +5,9 @@ pour que le navigateur n'ait qu'une seule origine à joindre :
 
   /api/prom/query        -> Prometheus  /api/v1/query        (requête instantanée)
   /api/prom/query_range  -> Prometheus  /api/v1/query_range  (série temporelle)
-  /api/alerts            -> Alertmanager /api/v2/alerts      (alertes actives)
+  /api/prom/rules        -> Prometheus  /api/v1/rules        (règles d'alerte, alertes en attente)
+  /api/am/alerts         -> Alertmanager /api/v2/alerts      (alertes : actives, silencées, inhibées)
+  /api/am/silences       -> Alertmanager /api/v2/silences    (silences)
   /api/chaos             -> demo-flask  /chaos               (état du mode panne)
   /api/toxiproxy         -> Toxiproxy   /proxies             (toxiques actifs)
   /api/logs              -> Loki        /loki/api/v1/query_range (logs d'un conteneur)
@@ -42,10 +44,14 @@ LOGS_PERIODE_MAX = 7 * 86400  # secondes
 ROUTES = {
     "/api/prom/query": (f"{PROMETHEUS}/api/v1/query", True),
     "/api/prom/query_range": (f"{PROMETHEUS}/api/v1/query_range", True),
-    "/api/alerts": (f"{ALERTMANAGER}/api/v2/alerts?active=true&silenced=false&inhibited=false", False),
+    "/api/prom/rules": (f"{PROMETHEUS}/api/v1/rules", True),
+    "/api/am/alerts": (f"{ALERTMANAGER}/api/v2/alerts?active=true&silenced=true&inhibited=true", False),
+    "/api/am/silences": (f"{ALERTMANAGER}/api/v2/silences", False),
     "/api/chaos": (f"{DEMO_FLASK}/chaos", False),
     "/api/toxiproxy": (f"{TOXIPROXY}/proxies", False),
 }
+# Routes de l'onglet Alertes, interrogées toutes les 2 s : une source lente doit échouer vite
+RAPIDES = {"/api/prom/rules", "/api/am/alerts", "/api/am/silences"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,10 +73,10 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, data):
         self.send_body(status, json.dumps(data).encode(), "application/json; charset=utf-8")
 
-    def proxy(self, target, query):
+    def proxy(self, target, query, timeout=15):
         url = f"{target}?{query}" if query else target
         try:
-            with urlopen(url, timeout=15) as resp:
+            with urlopen(url, timeout=timeout) as resp:
                 self.send_body(resp.status, resp.read(), resp.headers.get("Content-Type", "application/json"))
         except HTTPError as e:
             self.send_body(e.code, e.read(), e.headers.get("Content-Type", "application/json"))
@@ -130,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ROUTES:
             target, keep_query = ROUTES[path]
-            return self.proxy(target, parts.query if keep_query else "")
+            return self.proxy(target, parts.query if keep_query else "", 3 if path in RAPIDES else 15)
 
         # Ancienne adresse de la page temps réel, devenue la page d'accueil
         if path == "/temps-reel" or path.startswith("/temps-reel/"):

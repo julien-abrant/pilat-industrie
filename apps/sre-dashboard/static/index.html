@@ -29,6 +29,11 @@
   </header>
 
   <div class="wrap">
+  <div class="tabs" role="tablist" aria-label="Pages du tableau de bord">
+    <button type="button" role="tab" id="tab-vue" data-tab="vue" aria-controls="panel-vue">Vue d'ensemble</button>
+    <button type="button" role="tab" id="tab-alertes" data-tab="alertes" aria-controls="panel-alertes">Alertes <span id="tab-alertes-count" class="tab-count" hidden></span></button>
+  </div>
+
   <nav class="filters" aria-label="Période">
     <div class="segmented" role="radiogroup" aria-label="Période affichée">
       <button type="button" role="radio" data-range="1h">1 h</button>
@@ -43,6 +48,7 @@
   <div id="chaos-banner" class="banner" hidden role="alert"></div>
 
   <main id="main">
+   <div id="panel-vue" role="tabpanel" aria-labelledby="tab-vue">
     <!-- 1. SLO global de l'infrastructure -->
     <section class="section" aria-labelledby="slo-title">
       <div class="section-head">
@@ -102,23 +108,54 @@
       </div>
     </section>
 
-    <!-- 4. Alertes -->
+   </div>
+
+   <!-- Onglet Alertes : interrogé toutes les 2 s, indépendamment du reste de la page -->
+   <div id="panel-alertes" role="tabpanel" aria-labelledby="tab-alertes" hidden>
     <section class="section" aria-labelledby="alerts-title">
       <div class="section-head">
-        <h2 id="alerts-title">Alertes</h2>
-        <p class="muted">Alertes actives dans Alertmanager, envoyées par mail vers Mailpit</p>
+        <h2 id="alerts-title">Alertes en cours</h2>
+        <p class="muted">Alertmanager et règles Prometheus interrogés toutes les 2 s · une alerte apparaît « en attente » dès la première évaluation où sa condition est vraie (15 s au plus), puis « déclenchée » une fois sa durée <code>for</code> écoulée · notifications par mail vers Mailpit · <a href="http://srv-pilat.mshome.net:9093/" data-host-link="9093:/">ouvrir Alertmanager</a></p>
+      </div>
+      <div class="al-tiles">
+        <article class="card tile" id="tile-al-firing"><h3>Déclenchées</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-al-critical"><h3>Critiques</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-al-pending"><h3>En attente</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-al-silenced"><h3>Silencées ou inhibées</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
+        <article class="card tile" id="tile-al-fraicheur"><h3>Fraîcheur</h3><div class="tile-value">—</div><div class="tile-sub">—</div></article>
       </div>
       <div class="grid-2">
-        <article class="card" id="alerts-list"></article>
-        <article class="card chart-card" id="chart-alerts"></article>
+        <article class="card" id="al-firing"></article>
+        <article class="card" id="al-pending"></article>
+        <article class="card wide" id="al-silences" hidden></article>
       </div>
     </section>
+
+    <section class="section" aria-labelledby="alerts-hist-title">
+      <div class="section-head">
+        <h2 id="alerts-hist-title">Historique</h2>
+        <p class="muted">Série <code>ALERTS</code> de Prometheus sur la période choisie · actualisé toutes les 15 s</p>
+      </div>
+      <div class="grid-2">
+        <article class="card chart-card" id="chart-alerts"></article>
+        <article class="card" id="al-history"></article>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="alerts-rules-title">
+      <div class="section-head">
+        <h2 id="alerts-rules-title">Règles d'alerte</h2>
+        <p class="muted">Toutes les règles chargées dans Prometheus, avec leur état à la dernière évaluation</p>
+      </div>
+      <article class="card" id="al-rules"></article>
+    </section>
+   </div>
   </main>
 
   </div>
 
   <footer class="wrap footer">
-    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager, Loki, demo-flask, Toxiproxy · lecture seule ·
+    Données : Prometheus (règles slo-temps-reel.yml, toutes les 15 s), Alertmanager (toutes les 2 s), Loki, demo-flask, Toxiproxy · lecture seule ·
     documentation : <code>docs/sre-dashboard.md</code>
   </footer>
 

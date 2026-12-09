@@ -7,6 +7,9 @@
  *   - les chiffres d'une section viennent d'une seule requête (même évaluation des règles),
  *     et l'heure de référence est celle de Prometheus, pas celle du poste.
  *
+ * Deux onglets : Vue d'ensemble (actualisée toutes les 15 s) et Alertes (Alertmanager et
+ * règles Prometheus interrogés toutes les 2 s, voir pollAlertes).
+ *
  * Interroge le serveur (server.py), qui relaie en lecture seule Prometheus,
  * Alertmanager, demo-flask et Toxiproxy. Graphiques en SVG, sans bibliothèque.
  * Les noms et valeurs venus des API sont insérés avec textContent, jamais innerHTML.
@@ -885,35 +888,297 @@ async function loadInfra() {
   });
 }
 
-const SEVERITY_ORDER = { critical: 0, warning: 1 };
+// --- Onglet Alertes : Alertmanager et règles Prometheus toutes les 2 s ----------------------
+// Indépendant de l'actualisation à 15 s : trois petites réponses JSON, sans calcul côté
+// Prometheus. Les alertes « en attente » viennent des règles (/api/v1/rules) : Prometheus les
+// connaît dès la première évaluation où la condition est vraie, avant la fin de leur durée for
+// et avant qu'Alertmanager les reçoive.
+const ALERTES_MS = 2000;
+const ALERTES_DELAI_MS = 4000; // réponse abandonnée au-delà (le serveur coupe à 3 s)
+const ALERTES_RETARD_S = 10;   // fraîcheur : en retard, puis perdue
+const ALERTES_PERDU_S = 30;
+// Par source : dernière réponse, heure de réception, dernière erreur
+const sources = {
+  am: { url: '/api/am/alerts', data: null, recuA: null, erreur: null, nom: 'Alertmanager' },
+  regles: { url: '/api/prom/rules?type=alert', data: null, recuA: null, erreur: null, nom: 'Prometheus' },
+  silences: { url: '/api/am/silences', data: null, recuA: null, erreur: null, nom: 'Silences' },
+};
+let alertesEnCours = false;
+let reglesSignature = '';
 
-async function loadAlerts() {
-  const alerts = await getJSON('/api/alerts');
-  alerts.sort((a, b) => (SEVERITY_ORDER[a.labels.severity] ?? 2) - (SEVERITY_ORDER[b.labels.severity] ?? 2)
-    || a.startsAt.localeCompare(b.startsAt));
-  const card = $('#alerts-list');
-  cardHead(card, 'Alertes actives', `${alerts.length} en cours`);
-  if (!alerts.length) {
-    const ok = htmlEl('div', 'all-clear', null, card);
-    badge(ok, 'good', 'Aucune alerte active : tout fonctionne normalement.');
+const SEVERITY_ORDER = { critical: 0, warning: 1 };
+const sevNiveau = (s) => (s === 'critical' ? 'critical' : s === 'warning' ? 'warning' : 'nodata');
+const sevTexte = (s) => (s === 'critical' ? 'critique' : s === 'warning' ? 'avertissement' : s || 'sans gravité');
+const triAlertes = (a, b) => ((SEVERITY_ORDER[a.labels.severity] ?? 2) - (SEVERITY_ORDER[b.labels.severity] ?? 2)) || (a.debut - b.debut);
+// Labels montrés en étiquettes : tous sauf ceux déjà affichés ou ajoutés à l'envoi (external_labels)
+const LABELS_CACHES = new Set(['alertname', 'severity', 'server']);
+// Clé d'une alerte, la même dans Prometheus et dans Alertmanager
+const cleAlerte = (labels) => Object.keys(labels).filter((k) => k !== 'server').sort().map((k) => `${k}=${labels[k]}`).join(',');
+
+async function getJSONRapide(url) {
+  const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(ALERTES_DELAI_MS) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+async function pollAlertes() {
+  if (document.hidden) return;
+  if (alertesEnCours) { renderFraicheurAlertes(); return; } // la réponse tarde : l'âge affiché, lui, avance
+  alertesEnCours = true;
+  await Promise.all(Object.values(sources).map(async (s) => {
+    try {
+      const data = await getJSONRapide(s.url);
+      s.data = data; s.recuA = Date.now(); s.erreur = null;
+    } catch (e) {
+      s.erreur = e.name === 'TimeoutError' ? `pas de réponse en ${ALERTES_DELAI_MS / 1000} s` : e.message;
+    }
+  }));
+  alertesEnCours = false;
+  try { renderAlertes(); } catch (e) { console.warn('Alertes', e); }
+}
+
+// Alertes d'Alertmanager : [{ labels, annotations, debut, etat }]
+function alertesAM() {
+  return (sources.am.data || []).map((a) => ({
+    labels: a.labels, annotations: a.annotations || {}, debut: Date.parse(a.startsAt) / 1000,
+    etat: a.status.state === 'suppressed' ? ((a.status.silencedBy || []).length ? 'silencée' : 'inhibée') : 'active',
+  }));
+}
+const alertesActives = () => alertesAM().filter((a) => a.etat === 'active');
+
+// Règles d'alerte de Prometheus et leurs alertes (en attente ou déclenchées)
+function reglesProm() {
+  const groupes = sources.regles.data ? sources.regles.data.data.groups : [];
+  return groupes.flatMap((g) => g.rules.filter((r) => r.type === 'alerting').map((r) => ({ ...r, groupe: g.name })));
+}
+
+function etiquettes(parent, labels) {
+  const cles = Object.keys(labels).filter((k) => !LABELS_CACHES.has(k)).sort();
+  if (!cles.length) return;
+  const box = htmlEl('div', 'chips', null, parent);
+  for (const k of cles) htmlEl('span', 'chip', `${k}=${labels[k]}`, box);
+}
+
+function ligneAlerte(card, a, droite, extra) {
+  const item = htmlEl('div', `alert-item${a.etat === 'silencée' || a.etat === 'inhibée' ? ' suppressed' : ''}`, null, card);
+  const sev = sevNiveau(a.labels.severity);
+  htmlEl('span', `dot ${sev}`, STATUS[sev].icon, item).setAttribute('aria-label', sevTexte(a.labels.severity));
+  const text = htmlEl('div', null, null, item);
+  const titre = htmlEl('div', 'alert-name', a.labels.alertname, text);
+  if (a.tag) htmlEl('span', `alert-tag ${a.tagNiveau || ''}`, a.tag, titre);
+  const resume = a.annotations.summary || a.annotations.description;
+  if (resume) htmlEl('div', 'alert-summary', resume, text);
+  etiquettes(text, a.labels);
+  if (extra) extra(text);
+  htmlEl('span', 'alert-since', droite, item);
+}
+
+function renderAlertes() {
+  const t = maintenant();
+  const am = alertesAM();
+  const regles = reglesProm();
+  const promAlertes = regles.flatMap((r) => (r.alerts || []).map((a) => ({
+    labels: a.labels, annotations: a.annotations || {}, etat: a.state,
+    debut: Date.parse(a.activeAt) / 1000, duree: r.duration || 0, valeur: a.value,
+  })));
+  const enAttente = promAlertes.filter((a) => a.etat === 'pending')
+    .sort((a, b) => (a.debut + a.duree) - (b.debut + b.duree));
+  // Déclenchées dans Prometheus mais pas encore reçues par Alertmanager (le temps d'un envoi)
+  const clesAM = new Set(am.map((a) => cleAlerte(a.labels)));
+  const envoi = sources.am.data ? promAlertes.filter((a) => a.etat === 'firing' && !clesAM.has(cleAlerte(a.labels))) : [];
+  const actives = am.filter((a) => a.etat === 'active');
+  const suppr = am.filter((a) => a.etat !== 'active');
+  const declenchees = [...actives, ...envoi.map((a) => ({ ...a, etat: 'envoi', tag: 'envoi à Alertmanager', tagNiveau: 'warning' }))].sort(triAlertes);
+  const critiques = declenchees.filter((a) => a.labels.severity === 'critical');
+  const silencesActifs = (sources.silences.data || []).filter((s) => s.status.state === 'active');
+  const amOk = sources.am.data !== null;
+  const promOk = sources.regles.data !== null;
+
+  // Compteur de l'onglet
+  const compteur = $('#tab-alertes-count');
+  compteur.hidden = !declenchees.length;
+  compteur.textContent = declenchees.length;
+  compteur.className = `tab-count ${critiques.length ? 'critical' : 'warning'}`;
+
+  // Tuiles
+  setTile('tile-al-firing', amOk ? num(declenchees.length, 0) : '—',
+    !amOk ? 'nodata' : critiques.length ? 'critical' : declenchees.length ? 'warning' : 'good',
+    !amOk ? 'Alertmanager injoignable' : declenchees.length ? 'Notifiées par mail' : 'Aucune alerte déclenchée');
+  setTile('tile-al-critical', amOk ? num(critiques.length, 0) : '—',
+    !amOk ? 'nodata' : critiques.length ? 'critical' : 'good',
+    !amOk ? 'Alertmanager injoignable' : critiques.length ? 'Incident en cours' : 'Aucune alerte critique');
+  const prochaine = enAttente[0];
+  setTile('tile-al-pending', promOk ? num(enAttente.length, 0) : '—',
+    !promOk ? 'nodata' : enAttente.length ? 'warning' : 'good',
+    !promOk ? 'Prometheus injoignable' : prochaine
+      ? `La prochaine se déclenche dans ${duration(Math.max(0, prochaine.debut + prochaine.duree - t) / 60)}`
+      : 'Aucune condition d\'alerte vraie');
+  setTile('tile-al-silenced', amOk ? num(suppr.length, 0) : '—', null,
+    `${num(silencesActifs.length, 0)} silence${silencesActifs.length > 1 ? 's' : ''} actif${silencesActifs.length > 1 ? 's' : ''}`);
+  renderFraicheurAlertes();
+
+  // Déclenchées
+  const cf = $('#al-firing');
+  cardHead(cf, 'Déclenchées', 'Tenues par Alertmanager, les critiques en premier · silencées et inhibées en fin de liste');
+  if (!amOk) htmlEl('div', 'empty', `Alertmanager injoignable : ${sources.am.erreur || '…'}`, cf);
+  else if (!declenchees.length && !suppr.length) badge(htmlEl('div', 'all-clear', null, cf), 'good', 'Aucune alerte déclenchée : tout fonctionne normalement.');
+  for (const a of declenchees) ligneAlerte(cf, a, `depuis ${duration(Math.max(0, t - a.debut) / 60)}`);
+  for (const a of suppr.sort(triAlertes)) ligneAlerte(cf, { ...a, tag: a.etat }, `depuis ${duration(Math.max(0, t - a.debut) / 60)}`);
+
+  // En attente
+  const cp = $('#al-pending');
+  cardHead(cp, 'En attente', 'Condition vraie dans Prometheus, durée for pas encore écoulée : pas encore de mail');
+  if (!promOk) htmlEl('div', 'empty', `Prometheus injoignable : ${sources.regles.erreur || '…'}`, cp);
+  else if (!enAttente.length) badge(htmlEl('div', 'all-clear', null, cp), 'good', 'Aucune alerte en préparation.');
+  for (const a of enAttente) {
+    const ecoule = Math.max(0, t - a.debut);
+    const reste = a.debut + a.duree - t;
+    ligneAlerte(cp, a, reste > 0 ? `dans ${duration(reste / 60)}` : 'imminent', (text) => {
+      const meter = htmlEl('div', 'meter small', null, text);
+      htmlEl('div', 'meter-fill', null, meter);
+      setMeter(meter, a.duree ? ecoule / a.duree : 1, sevNiveau(a.labels.severity) === 'critical' ? 'critical' : 'warning');
+      const v = Number(a.valeur);
+      htmlEl('div', 'alert-meta', `Condition vraie depuis ${duration(ecoule / 60)} sur ${duration(a.duree / 60)} requises`
+        + (Number.isFinite(v) ? ` · valeur ${num(v, Math.abs(v) < 10 ? 2 : 0)}` : ''), text);
+    });
   }
-  for (const a of alerts) {
-    const item = htmlEl('div', 'alert-item', null, card);
-    const sev = a.labels.severity === 'critical' ? 'critical' : 'warning';
-    htmlEl('span', `dot ${sev}`, STATUS[sev].icon, item).setAttribute('aria-label', sev === 'critical' ? 'critique' : 'avertissement');
-    const text = htmlEl('div', null, null, item);
-    htmlEl('div', 'alert-name', a.labels.alertname, text);
-    htmlEl('div', 'alert-summary', a.annotations.summary || a.annotations.description || '', text);
-    const since = (Date.now() - Date.parse(a.startsAt)) / 60000;
-    htmlEl('span', 'alert-since', `depuis ${duration(since)}`, item);
+
+  // Silences actifs
+  const cs = $('#al-silences');
+  cs.hidden = !silencesActifs.length;
+  if (silencesActifs.length) {
+    cardHead(cs, 'Silences actifs', 'Les alertes qui y correspondent ne sont pas notifiées');
+    for (const s of silencesActifs.sort((a, b) => a.endsAt.localeCompare(b.endsAt))) {
+      const item = htmlEl('div', 'alert-item', null, cs);
+      htmlEl('span', 'dot nodata', '‖', item).setAttribute('aria-hidden', 'true');
+      const text = htmlEl('div', null, null, item);
+      htmlEl('div', 'alert-name', s.comment || 'Silence sans commentaire', text);
+      const box = htmlEl('div', 'chips', null, text);
+      for (const m of s.matchers) htmlEl('span', 'chip', `${m.name}${m.isEqual === false ? '!' : ''}${m.isRegex ? '=~' : '='}${m.value}`, box);
+      htmlEl('div', 'alert-meta', `par ${s.createdBy || '—'}`, text);
+      htmlEl('span', 'alert-since', `encore ${duration(Math.max(0, Date.parse(s.endsAt) / 1000 - t) / 60)}`, item);
+    }
   }
-  const history = await promRange('count(ALERTS{alertstate="firing"}) or vector(0)');
+
+  // Règles : redessinées seulement si un état change (garde la sélection de texte)
+  const signature = JSON.stringify(regles.map((r) => [r.name, r.state, r.health, (r.alerts || []).length])) + promOk;
+  if (signature !== reglesSignature) {
+    reglesSignature = signature;
+    renderRegles(regles, promOk);
+  }
+
+  majStatutGlobal();
+}
+
+function renderFraicheurAlertes() {
+  const vitales = [sources.am, sources.regles]; // les silences ne sont qu'un complément
+  const age = Math.max(...vitales.map((s) => (s.recuA === null ? Infinity : (Date.now() - s.recuA) / 1000)));
+  const enPanne = vitales.filter((s) => s.erreur);
+  const niveau = age > ALERTES_PERDU_S ? 'critical' : age > ALERTES_RETARD_S || enPanne.length ? 'warning' : 'good';
+  setTile('tile-al-fraicheur', Number.isFinite(age) ? `${num(age, 0)} s` : '—', niveau,
+    enPanne.length ? `${enPanne.map((s) => s.nom).join(' et ')} : ${enPanne[0].erreur}`
+      : Number.isFinite(age) ? `Interrogés toutes les ${ALERTES_MS / 1000} s` : 'Première interrogation…');
+}
+
+function renderRegles(regles, promOk) {
+  const card = $('#al-rules');
+  card.replaceChildren();
+  if (!promOk) { htmlEl('div', 'empty', 'Prometheus injoignable', card); return; }
+  const ETAT = { firing: ['critical', 'Déclenchée'], pending: ['warning', 'En attente'], inactive: ['good', 'Inactive'] };
+  const table = htmlEl('table', 'data-table rules-table', null, card);
+  const tr = htmlEl('tr', null, null, htmlEl('thead', null, null, table));
+  ['Règle', 'Groupe', 'Gravité', 'Durée for', 'Alertes', 'État'].forEach((h) => htmlEl('th', null, h, tr));
+  const body = htmlEl('tbody', null, null, table);
+  const ordre = { firing: 0, pending: 1, inactive: 2 };
+  for (const r of [...regles].sort((a, b) => ((ordre[a.state] ?? 3) - (ordre[b.state] ?? 3)) || a.name.localeCompare(b.name))) {
+    const row = htmlEl('tr', null, null, body);
+    const nom = htmlEl('td', null, null, row);
+    htmlEl('div', 'alert-name', r.name, nom);
+    htmlEl('div', 'avail-url', r.query, nom); // le résumé de la règle est un modèle ({{ $labels… }}) : la requête parle mieux
+    htmlEl('td', null, r.groupe, row);
+    htmlEl('td', null, sevTexte(r.labels && r.labels.severity), row);
+    htmlEl('td', null, r.duration ? duration(r.duration / 60) : 'aucune', row);
+    htmlEl('td', null, num((r.alerts || []).length, 0), row);
+    const [niv, txt] = r.health === 'err' ? ['critical', 'Erreur d\'évaluation'] : ETAT[r.state] || ['nodata', r.state];
+    badge(htmlEl('td', null, null, row), niv, txt);
+  }
+}
+
+// Historique (actualisation à 15 s) : nombre d'alertes et épisodes de la période, série ALERTS
+async function loadAlertesHistorique() {
+  const r = RANGES[rangeKey];
+  const [compte, series] = await Promise.all([
+    promRange('count(ALERTS{alertstate="firing"}) or vector(0)'),
+    promRange('ALERTS{alertstate="firing"}'),
+  ]);
   lineChart($('#chart-alerts'), {
-    title: 'Alertes déclenchées dans le temps', sub: 'Nombre d\'alertes en cours (Prometheus)',
-    series: [{ name: 'Alertes', color: '--series-1', points: history[0] ? history[0].points : [] }],
+    title: 'Alertes déclenchées dans le temps', sub: 'Nombre d\'alertes à l\'état firing',
+    series: [{ name: 'Alertes', color: '--series-1', points: compte[0] ? compte[0].points : [] }],
     fmt: (v) => `${num(v, 0)}`, stepped: true, yMax: 2,
   });
-  return alerts;
+  // Épisodes : points consécutifs d'une même série ; un trou de plus d'1,5 pas en sépare deux
+  const t1 = Math.floor(maintenant());
+  const episodes = [];
+  for (const s of series) {
+    let ep = null;
+    for (const [t, v] of s.points) {
+      if (v === null) continue;
+      if (!ep || t - ep.fin > r.step * 1.5) { ep = { labels: s.metric, debut: t, fin: t }; episodes.push(ep); }
+      ep.fin = t;
+    }
+  }
+  episodes.sort((a, b) => b.debut - a.debut);
+  const card = $('#al-history');
+  cardHead(card, 'Épisodes de la période', `${episodes.length} déclenchement${episodes.length > 1 ? 's' : ''} · début et durée à ${duration(r.step / 60)} près, le pas de la période`);
+  if (!episodes.length) { htmlEl('div', 'empty', 'Aucune alerte déclenchée sur la période', card); return; }
+  const table = htmlEl('table', 'data-table history-table', null, card);
+  const tr = htmlEl('tr', null, null, htmlEl('thead', null, null, table));
+  ['Alerte', 'Début', 'Durée'].forEach((h) => htmlEl('th', null, h, tr));
+  const body = htmlEl('tbody', null, null, table);
+  for (const ep of episodes.slice(0, 40)) {
+    const row = htmlEl('tr', null, null, body);
+    const nom = htmlEl('td', null, null, row);
+    badge(nom, sevNiveau(ep.labels.severity), ep.labels.alertname);
+    const detail = ep.labels.instance || ep.labels.categorie || ep.labels.job;
+    if (detail) htmlEl('div', 'avail-url', detail, nom);
+    htmlEl('td', null, timeLabel(ep.debut, r.seconds > 3600), row);
+    const enCours = t1 - ep.fin <= r.step * 1.5;
+    htmlEl('td', enCours ? 'en-cours' : null, enCours ? `en cours · ${duration((t1 - ep.debut) / 60)}`
+      : duration((ep.fin - ep.debut + r.step) / 60), row);
+  }
+  if (episodes.length > 40) htmlEl('p', 'muted', `… et ${episodes.length - 40} plus ancien(s)`, card);
+}
+
+// --- Onglets ------------------------------------------------------------------------------
+const ONGLETS = ['vue', 'alertes'];
+
+function selectTab(nom, focus) {
+  if (!ONGLETS.includes(nom)) nom = 'vue';
+  for (const o of ONGLETS) {
+    const btn = document.getElementById(`tab-${o}`);
+    btn.setAttribute('aria-selected', String(o === nom));
+    btn.tabIndex = o === nom ? 0 : -1;
+    document.getElementById(`panel-${o}`).hidden = o !== nom;
+  }
+  if (focus) document.getElementById(`tab-${nom}`).focus();
+  history.replaceState(null, '', nom === 'vue' ? location.pathname : `#${nom}`);
+  // Les graphiques dessinés pendant que leur onglet était masqué n'avaient pas de largeur
+  requestAnimationFrame(redrawAll);
+  if (nom === 'alertes') pollAlertes();
+}
+
+function initTabs() {
+  for (const o of ONGLETS) {
+    const btn = document.getElementById(`tab-${o}`);
+    btn.addEventListener('click', () => selectTab(o));
+    btn.addEventListener('keydown', (ev) => {
+      const i = ONGLETS.indexOf(o);
+      if (ev.key === 'ArrowRight') selectTab(ONGLETS[(i + 1) % ONGLETS.length], true);
+      else if (ev.key === 'ArrowLeft') selectTab(ONGLETS[(i + ONGLETS.length - 1) % ONGLETS.length], true);
+    });
+  }
+  window.addEventListener('hashchange', () => selectTab(location.hash.slice(1)));
+  selectTab(location.hash.slice(1));
 }
 
 async function loadChaos() {
@@ -1003,7 +1268,15 @@ function setGlobalStatus({ alerts, categories, infra, chaos, fraicheur }) {
 }
 
 // --- Actualisation -------------------------------------------------------------------
+// Toutes les 15 s : SLO, catégories, infrastructure, historique des alertes. Les alertes en
+// cours ont leur propre rythme (pollAlertes, 2 s) et mettent à jour l'état général dès qu'elles
+// changent, sans attendre la prochaine actualisation.
 let refreshing = false;
+let dernierEtat = null; // derniers résultats de l'actualisation à 15 s, pour l'état général
+
+function majStatutGlobal() {
+  if (dernierEtat) setGlobalStatus({ alerts: alertesActives(), ...dernierEtat });
+}
 
 async function refresh() {
   if (refreshing) return;
@@ -1017,20 +1290,20 @@ async function refresh() {
     $('#fraicheur').textContent = 'Prometheus injoignable';
     return { etat: 'perdu', age: null };
   });
-  const [alerts, categories, infra, chaos] = await Promise.all([
-    safe(loadAlerts(), $('#alerts-list'), 'Alertes actives'),
+  const [categories, infra, chaos] = await Promise.all([
     safe(loadCategories(), $('#categories'), 'SLO par catégorie'),
     safe(loadInfraSlo(), $('#chart-budget'), 'Budget d\'erreur restant'),
     safe(loadChaos(), null),
     safe(loadInfra(), $('#chart-vm'), 'CPU et mémoire de la VM'),
+    safe(loadAlertesHistorique(), $('#chart-alerts'), 'Alertes déclenchées dans le temps'),
   ]);
-  setGlobalStatus({
-    alerts: alerts || [],
+  dernierEtat = {
     categories: categories || { down: 0, sousObjectif: 0 },
     infra: infra || { restant: null, burn1h: null, burn5m: null, injoignables: 0, lents: 0 },
     chaos: !!chaos,
     fraicheur,
-  });
+  };
+  majStatutGlobal();
   $('#last-refresh').textContent = `Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}`;
   document.body.classList.remove('loading');
   refreshing = false;
@@ -1050,5 +1323,10 @@ let resizeTimer;
 window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(redrawAll, 150); });
 setHostLinks();
 initLogs();
+initTabs();
 selectRange(rangeKey);
+pollAlertes();
 setInterval(refresh, REFRESH_MS);
+setInterval(pollAlertes, ALERTES_MS);
+// Onglet du navigateur de nouveau visible : alertes tout de suite (en arrière-plan, pas d'interrogation)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollAlertes(); });

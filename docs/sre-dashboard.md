@@ -2,7 +2,7 @@
 
 # SRV-PILAT — Tableau de bord SRE
 
-Le tableau de bord SRE est l'interface maison de SRV-PILAT. Sur une seule page, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
+Le tableau de bord SRE est l'interface maison de SRV-PILAT. En deux onglets, il répond à trois questions : **les services tiennent-ils leurs engagements, qu'est-ce qui se passe en ce moment, et faut-il agir**. Il complète Grafana : Grafana sert à creuser, ce tableau sert à savoir d'un coup d'œil.
 
 Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, catégorie Supervision. Aucun compte n'est demandé : la page est en **lecture seule**. Ses chiffres de SLO sont recalculés toutes les 15 s : voir [Fiabilité des chiffres](#fiabilité-des-chiffres).
 
@@ -25,7 +25,7 @@ Adresse : <http://srv-pilat.mshome.net:8090>. Il est aussi dans le portail, cat�
 | Engagement de service | L'infrastructure tient-elle son SLO ? Combien de marge reste-t-il ? | SLO global de l'infrastructure ([SLO](slo.md#le-slo-global-de-linfrastructure)) |
 | SLO par catégorie | Quelle partie de l'infrastructure est en défaut ? Quel conteneur, et que disent ses logs ? | SLO par catégorie ([SLO](slo.md#les-slo-par-catégorie)), sondes Blackbox, cAdvisor, logs Loki |
 | Infrastructure | La VM a-t-elle de la marge ? Qui consomme le CPU ? | node-exporter, cAdvisor |
-| Alertes | Qu'est-ce qui est en cours, et quand les alertes se sont-elles déclenchées ? | Alertmanager, série `ALERTS` |
+| Onglet Alertes | Quelles alertes sont déclenchées ou sur le point de l'être ? Lesquelles sont silencées ? Quand se sont-elles déclenchées ? | Alertmanager, règles Prometheus (toutes les 2 s), série `ALERTS` |
 
 En haut de page, le sélecteur **1 h / 6 h / 24 h / 7 jours** règle la période de tous les graphiques. Les chiffres du SLO restent sur leurs propres fenêtres (30 jours, 1 h, 5 min). La page se met à jour toute seule toutes les 15 secondes, au rythme du calcul du SLO. À droite des boutons de période, la **fraîcheur** dit de quand datent les chiffres ([détail](#fiabilité-des-chiffres)). En haut à droite, des liens mènent au portail, à Grafana et au site.
 
@@ -105,10 +105,29 @@ Sur un écran étroit, les colonnes Dispo. période et Latence disparaissent d'a
 - **CPU et mémoire de la VM** sur la période.
 - **Conteneurs les plus gourmands en CPU** : les 8 premiers, en moyenne sur la période.
 
-### Alertes
+### Onglet Alertes
 
-- **Alertes actives** : celles qu'Alertmanager tient en ce moment, les critiques en premier, avec leur résumé et leur durée.
-- **Alertes déclenchées dans le temps** : le nombre d'alertes à l'état `firing` (série `ALERTS` de Prometheus). C'est l'historique des incidents sur la période.
+La page a deux onglets : **Vue d'ensemble** (tout ce qui précède) et **Alertes**. L'onglet Alertes s'ouvre aussi directement par <http://srv-pilat.mshome.net:8090/#alertes>. Son libellé porte le nombre d'alertes déclenchées, en rouge s'il y en a une critique, quel que soit l'onglet affiché.
+
+Il est **interrogé toutes les 2 s**, indépendamment de l'actualisation à 15 s du reste de la page : trois petites réponses JSON, sans calcul pour Prometheus. Une alerte y apparaît :
+
+1. **en attente**, dès la première évaluation où sa condition est vraie (15 s au plus, l'intervalle d'évaluation de Prometheus), avec une jauge et un compte à rebours jusqu'à la fin de sa durée `for` (2 min pour `SondeHTTPEnEchec`, par exemple). Aucun mail n'est encore parti ;
+2. **déclenchée**, dès que Prometheus la passe à l'état `firing`. Pendant le bref instant où Prometheus l'a déclenchée mais où Alertmanager ne l'a pas encore reçue, elle est marquée « envoi à Alertmanager ».
+
+Le mail vers Mailpit part ensuite, après le `group_wait` d'Alertmanager (30 s) : la page voit donc une alerte avant qu'elle ne soit notifiée.
+
+| Zone | Contenu | Source |
+| --- | --- | --- |
+| Tuiles | Déclenchées, critiques, en attente (et la plus proche), silencées ou inhibées (et silences actifs), fraîcheur | Alertmanager, règles Prometheus |
+| Déclenchées | Les critiques en premier, avec résumé, labels et durée ; silencées et inhibées en fin de liste, grisées | Alertmanager `/api/v2/alerts` |
+| En attente | Condition vraie, durée `for` pas encore écoulée : temps restant, valeur mesurée | Prometheus `/api/v1/rules` |
+| Silences actifs | Commentaire, critères, auteur, fin (carte masquée s'il n'y en a pas) | Alertmanager `/api/v2/silences` |
+| Historique | Nombre d'alertes déclenchées sur la période, et liste des épisodes (début, durée, ou « en cours ») | Série `ALERTS` de Prometheus, à 15 s |
+| Règles d'alerte | Toutes les règles chargées : requête, groupe, gravité, durée `for`, état | Prometheus `/api/v1/rules` |
+
+La tuile **Fraîcheur** donne l'âge de la plus ancienne des réponses d'Alertmanager et de Prometheus : verte en temps normal (0 à 2 s), jaune si une source ne répond pas ou au-delà de 10 s, rouge au-delà de 30 s. Une source qui ne répond pas en 3 s est abandonnée jusqu'à l'interrogation suivante, pour ne pas bloquer les autres.
+
+La pastille d'état en haut de page se met à jour au même rythme : une alerte critique la passe au rouge en 2 s, sans attendre l'actualisation à 15 s. Quand l'onglet du navigateur est en arrière-plan, l'interrogation s'arrête ; elle reprend dès qu'il redevient visible.
 
 ## Fiabilité des chiffres
 
@@ -123,8 +142,8 @@ Le SLO affiché vient des règles [slo-temps-reel.yml](../apps/prometheus/rules/
 ## Fonctionnement
 
 ```
-Navigateur ──► sre-dashboard:8090 ──┬──► prometheus:9090    /api/v1/query, /api/v1/query_range
-               (server.py)          ├──► alertmanager:9093  /api/v2/alerts
+Navigateur ──► sre-dashboard:8090 ──┬──► prometheus:9090    /api/v1/query, /api/v1/query_range, /api/v1/rules
+               (server.py)          ├──► alertmanager:9093  /api/v2/alerts, /api/v2/silences
                                     ├──► loki:3100          /loki/api/v1/query_range (logs)
                                     ├──► demo-flask:5000    /chaos   (état du mode panne)
                                     └──► toxiproxy:8474     /proxies (toxiques actifs)
@@ -138,7 +157,9 @@ Le conteneur fait tourner un petit serveur Python, sans dépendance, qui fait de
 | Chemin public | Cible |
 | --- | --- |
 | `/api/prom/query`, `/api/prom/query_range` | Prometheus (la requête PromQL est transmise telle quelle) |
-| `/api/alerts` | Alertmanager, alertes actives, non silencées |
+| `/api/prom/rules` | Prometheus : règles d'alerte et leurs alertes en attente ou déclenchées (délai 3 s) |
+| `/api/am/alerts` | Alertmanager : toutes les alertes, actives, silencées et inhibées (délai 3 s) |
+| `/api/am/silences` | Alertmanager : silences (délai 3 s) |
 | `/api/logs?conteneur=…` | Loki : logs d'un conteneur (`secondes`, `limite` jusqu'à 1 000, `filtre`). Le serveur construit lui-même la requête LogQL `{container="…"}` et vérifie le nom du conteneur : la page ne peut pas envoyer de LogQL libre |
 | `/api/chaos` | État du mode panne de demo-flask |
 | `/api/toxiproxy` | Liste des proxys et de leurs toxiques |
@@ -171,7 +192,7 @@ Il est lui-même supervisé :
 
 Recettes courantes, toutes dans `app.js` :
 
-- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlerts`, `loadChaos`) ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
+- **Changer une requête** : chaque section a sa fonction `load…` (`loadInfraSlo`, `loadCategories`, `loadInfra`, `loadAlertesHistorique`, `loadChaos`) ; l'onglet Alertes passe par `pollAlertes` (rythme `ALERTES_MS`, 2 s) et `renderAlertes` ; les logs passent par `chargerLogs` ; les requêtes PromQL y sont en clair.
 - **Ajouter un graphique** : ajoutez une carte `<article class="card chart-card" id="chart-x"></article>` dans `index.html`, puis appelez `lineChart($('#chart-x'), { title, sub, series: [{ name, color: '--series-1', points }], fmt })` dans la fonction `load…` qui convient. Au-delà de trois séries, regroupez le reste ou faites un second graphique.
 - **Nommer un conteneur** : la table `NOMS` associe chaque nom de conteneur Docker à un nom lisible.
 - **Ordre des catégories** : la liste `CATEGORIES`. La catégorie de chaque conteneur, elle, vient des règles Prometheus (label `categorie` de `slo:conteneur:up`) : voir [Modifier le SLO](slo.md#modifier-le-slo).

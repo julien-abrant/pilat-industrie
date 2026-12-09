@@ -337,3 +337,36 @@ main { padding-bottom: 32px; }
   .cat-row .col-2, .cat-row .col-3, .cat-row .col-5 { display: none; }
   .cat-row .col-4 { display: block; }
 }
+
+/* Onglets : Vue d'ensemble, Alertes */
+.tabs { display: flex; gap: 4px; padding-top: 18px; border-bottom: 1px solid var(--line); }
+.tabs [role="tab"] {
+  font: inherit; font-weight: 600; font-size: .95rem; color: var(--muted); background: none; border: 0;
+  border-bottom: 3px solid transparent; margin-bottom: -1px; padding: 8px 14px 9px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px;
+}
+.tabs [role="tab"]:hover { color: var(--copper-dark); }
+.tabs [role="tab"][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--copper); }
+.tabs [role="tab"]:focus-visible { outline: 2px solid var(--copper); outline-offset: -2px; border-radius: 6px 6px 0 0; }
+.tab-count { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: .75rem; line-height: 20px; text-align: center; color: #fff; font-variant-numeric: tabular-nums; }
+.tab-count.warning { background: var(--warning); color: var(--ink); }
+.tab-count.critical { background: var(--critical); }
+.tab-count[hidden] { display: none; }
+
+/* Onglet Alertes : actualisé toutes les 2 s, pas de transparence pendant l'actualisation à 15 s */
+.loading #panel-alertes .card { opacity: 1; }
+.loading #panel-alertes #chart-alerts, .loading #panel-alertes #al-history { opacity: .65; }
+.al-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1100px) { .al-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .al-tiles { grid-template-columns: 1fr; } }
+#panel-alertes .card[hidden] { display: none; }
+.alert-item.suppressed { opacity: .6; }
+.alert-tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: .72rem; font-weight: 600; background: var(--paper-alt); color: var(--muted); vertical-align: 1px; }
+.alert-tag.warning { background: var(--warning-bg); color: var(--warning-text); }
+.alert-meta { color: var(--muted); font-size: .78rem; margin-top: 3px; }
+.alert-item .meter { margin-top: 6px; max-width: 320px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.chip { font-family: ui-monospace, Consolas, monospace; font-size: .7rem; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; overflow-wrap: anywhere; }
+.rules-table td, .history-table td { vertical-align: top; }
+.rules-table td:nth-child(2), .rules-table td:nth-child(3), .rules-table th:nth-child(2), .rules-table th:nth-child(3) { text-align: left; }
+.history-table .en-cours { color: var(--critical); font-weight: 600; }
